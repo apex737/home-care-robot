@@ -1,0 +1,9 @@
+# ROS 2 colcon 산출물
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+__pycache__/
+*.pyc
+# slam_toolbox 직렬화 포즈그래프 (용량 큼, 재생성 가능)
+*.posegraph
+ros2_ws/src/tb3_home/maps/*.data
