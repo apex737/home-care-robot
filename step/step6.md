@@ -24,6 +24,7 @@
 - [ ] 추가 각도: costmap상 안전한 점만, 목표 90° 간격, 좁으면 전신 포기하고 근접 촬영
 - [ ] `capture_done` 이벤트 전송
 - [ ] 얼굴이 안 보이는 자세(엎드림 등)에서의 처리 결정 후 기록
+- [ ] (12/21 HW) Pi 카메라(OV5647, 고정 초점) 0.7m 초점 확인: 마네킹 0.7m에서 선명도(Laplacian 분산) 측정, 흐리면 렌즈를 돌려 0.7m에 맞춤. 조명이 어두우면 노이즈가 커지니 데모 조명도 함께 점검
 
 ## 참고: captures meta
 `event_id`, `capture_id`(UUID), `robot_id`, `ts`, `seq`, `total`(촬영 중 null), `pose`, `room`, `detection {detected, confidence, bbox [x1,y1,x2,y2]}`

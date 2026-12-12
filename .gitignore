@@ -7,3 +7,7 @@ __pycache__/
 # slam_toolbox 직렬화 포즈그래프 (용량 큼, 재생성 가능)
 *.posegraph
 ros2_ws/src/tb3_home/maps/*.data
+# 윈도우 Python 가상환경 (웹캠 YOLO 테스트)
+.venv/
+*.pt
+figure_3d/runs/
