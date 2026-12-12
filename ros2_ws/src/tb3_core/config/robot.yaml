@@ -1,0 +1,22 @@
+# 로봇 코어 노드 설정 (ros2 launch tb3_core robot.launch.py 가 읽음)
+# 실제 서버 연결 시 server_url 만 바꾸면 된다. 토큰은 여기 적지 말고 환경변수 TB3_SERVER_TOKEN 권장
+tb3_robot:
+  ros__parameters:
+    robot_id: tb3-01
+    map_id: home-01
+    timezone: Asia/Seoul
+    server_url: http://127.0.0.1:8080      # Mock 서버(같은 PC). 실서버: http://<서버 IP>:<포트>
+    token: dev-token                       # TB3_SERVER_TOKEN 이 있으면 그 값을 씀
+    heartbeat_period: 1.0                  # 초 (명세: 1~2초)
+    http_timeout: 1.0                      # 초. 주기보다 길면 다음 heartbeat 가 밀림
+
+    patrol_rooms: [living, bedroom]        # 순찰 순서 (home-01_rooms.yaml 의 room_goals 이름)
+    dwell_sec: 5.0                         # 도착 후 머무는 시간 (Step 4 이후 이 동안 관찰)
+    retry_wait_sec: 3.0                    # 이동 실패 시 다음 지점으로 넘어가기 전 대기
+    go_to_timeout: 90.0
+    autostart_patrol: true                 # NAV2·위치 추정이 준비되면 자동으로 순찰 시작
+
+    battery_topic: /battery_state          # 실물 turtlebot3_node 가 발행. 시뮬엔 없음 → battery null
+    camera_topic: /camera/camera_info      # 카메라 생존 확인용 (가벼운 토픽). 실물은 Pi 카메라 노드 토픽으로
+    camera_msg_type: camera_info           # camera_info / compressed / raw
+    camera_stale_sec: 3.0

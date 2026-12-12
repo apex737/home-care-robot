@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""관제 서버 Mock (표준 라이브러리만 사용, 설치 불필요).
+
+실제 Spring 서버가 준비되기 전까지 로봇 쪽 HTTP 클라이언트를 시험한다. 기준: ref/02 인터페이스 정의표.
+
+    python3 mock_server/mock_server.py                    # 0.0.0.0:8080, 토큰 dev-token
+    python3 mock_server/mock_server.py --port 8080 --token dev-token --log /tmp/hb.jsonl
+
+로봇 API
+  POST /api/robot/heartbeat   필드 검사, boot_id 별 seq 누락·역전 집계, 응답으로 명령 전달·ACK
+  POST /api/robot/events      (Step 5~) 로그 후 200
+  POST /api/robot/captures    (Step 6~) 로그 후 200
+시험용 API (curl 로 사용)
+  POST /mock/command   {"command":"simulate_mmwave","parameters":{"x":1.2,"y":0.3},"ttl":60}
+                       → 다음 heartbeat 응답에 실음. 결과(command_result)를 받을 때까지 계속 실고, 받으면 ack_command_id
+  GET  /mock/status    수신 통계 (seq 누락, 주기, 마지막 heartbeat, 명령 상태)
+
+서버 판정 흉내: 마지막 수신 후 10초 '연결 확인 중', 30초 '응답 없음' 을 상태 변화 때 한 번씩 출력.
+"""
+import argparse
+import json
+import threading
+import time
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from zoneinfo import ZoneInfo
+
+KST = ZoneInfo('Asia/Seoul')
+HB_FIELDS = ['robot_id', 'boot_id', 'seq', 'ts', 'mode', 'event_id', 'map_id', 'pose', 'room',
+             'nav_state', 'battery', 'person', 'modules', 'command_result']
+MODES = {'patrol', 'emergency', 'charging', 'idle', 'error'}
+NAV_STATES = {'idle', 'moving', 'arrived', 'failed'}
+
+
+def now():
+    return datetime.now(KST)
+
+
+class State:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.boots = {}          # boot_id → {first_seq, last_seq, count, gaps, out_of_order, ...}
+        self.last_rx = None      # 마지막 heartbeat 수신 monotonic
+        self.intervals = []      # 연속 수신 간격(초), 같은 boot_id 안에서
+        self.link = 'none'       # none / ok / checking(10s) / lost(30s)
+        self.commands = []       # 대기 명령 [{command_id, command, event_id, expires_at, parameters, state}]
+        self.cmd_seq = 0
+        self.last_hb = None
+        self.events = 0
+        self.captures = 0
+
+
+S = State()
+ARGS = None
+
+
+def log(msg):
+    print(f'{now().strftime("%H:%M:%S.%f")[:-3]} {msg}', flush=True)
+
+
+def validate_hb(b):
+    errs = [f'필드 없음: {k}' for k in HB_FIELDS if k not in b]
+    if b.get('mode') not in MODES:
+        errs.append(f'mode={b.get("mode")}')
+    if b.get('nav_state') not in NAV_STATES:
+        errs.append(f'nav_state={b.get("nav_state")}')
+    if not isinstance(b.get('seq'), int):
+        errs.append('seq 가 정수가 아님')
+    try:
+        if datetime.fromisoformat(str(b.get('ts')).replace('Z', '+00:00')).tzinfo is None:
+            errs.append('ts 에 offset 없음')
+    except ValueError:
+        errs.append(f'ts 형식: {b.get("ts")}')
+    if (b.get('pose') is None) != (b.get('room') is None) and b.get('pose') is None:
+        errs.append('pose 가 null 인데 room 이 있음')
+    return errs
+
+
+def handle_heartbeat(b):
+    t = time.monotonic()
+    with S.lock:
+        boot, seq = b['boot_id'], b['seq']
+        st = S.boots.get(boot)
+        note = ''
+        if st is None:
+            st = S.boots[boot] = {'first_seq': seq, 'last_seq': seq, 'count': 1, 'gaps': 0,
+                                  'missing': 0, 'out_of_order': 0, 'first_rx': t}
+            note = f' [새 boot_id {boot}, 시작 seq {seq}]'
+        else:
+            if seq <= st['last_seq']:
+                st['out_of_order'] += 1
+                note = f' [오래된 seq {seq} ≤ {st["last_seq"]} → 최신 상태로 안 씀]'
+            else:
+                if seq != st['last_seq'] + 1:
+                    st['gaps'] += 1
+                    st['missing'] += seq - st['last_seq'] - 1
+                    note = f' [seq 누락 {st["last_seq"] + 1}~{seq - 1}]'
+                if S.last_rx is not None:
+                    S.intervals.append(t - S.last_rx)
+                st['last_seq'] = seq
+            st['count'] += 1
+        if not note.startswith(' [오래된'):
+            S.last_hb = b
+        if S.link != 'ok':
+            if S.link in ('checking', 'lost'):
+                log(f'연결 복구 (끊김 {t - S.last_rx:.1f}s)')
+            S.link = 'ok'
+        S.last_rx = t
+
+        # 명령 결과 수신 → ACK
+        resp = {'command': 'none'}
+        cr = b.get('command_result')
+        if cr:
+            for c in S.commands:
+                if c['command_id'] == cr.get('command_id') and c['state'] == 'sent':
+                    c['state'] = cr.get('status', 'failed')
+                    c['error'] = cr.get('error')
+                    log(f'명령 결과 {c["command_id"]} {c["command"]}: {c["state"]} {c["error"] or ""}')
+            resp['ack_command_id'] = cr.get('command_id')
+        # 대기 명령 하나 싣기 (만료 처리)
+        for c in S.commands:
+            if c['state'] in ('pending', 'sent'):
+                if now() > datetime.fromisoformat(c['expires_at']):
+                    c['state'] = 'expired'
+                    log(f'명령 만료 {c["command_id"]}')
+                    continue
+                c['state'] = 'sent'
+                resp.update({k: c[k] for k in ('command_id', 'command', 'event_id', 'expires_at', 'parameters')})
+                break
+
+    p = b.get('pose')
+    pose = 'null' if p is None else f'({p["x"]:.2f},{p["y"]:.2f})'
+    if ARGS.quiet == 0 or note or b['seq'] % ARGS.quiet == 0 or resp.get('command') != 'none':
+        log(f'HB {b["robot_id"]} seq={seq} {b["mode"]}/{b["nav_state"]} room={b["room"]} pose={pose} '
+            f'bat={b["battery"]} cam={b["modules"].get("camera")} nav={b["modules"].get("navigation")}'
+            f'{" cr=" + json.dumps(cr) if cr else ""}{note}'
+            f'{" → " + resp["command"] if resp["command"] != "none" else ""}')
+    if ARGS.log:
+        with open(ARGS.log, 'a') as f:
+            f.write(json.dumps({'rx': now().isoformat(timespec='milliseconds'), 'body': b}) + '\n')
+    return resp
+
+
+def add_command(req):
+    with S.lock:
+        S.cmd_seq += 1
+        ttl = float(req.get('ttl', 60))
+        c = {'command_id': f'cmd-{S.cmd_seq:03d}', 'command': req['command'],
+             'event_id': req.get('event_id'), 'parameters': req.get('parameters', {}),
+             'expires_at': (now() + timedelta(seconds=ttl)).isoformat(timespec='seconds'),
+             'state': 'pending', 'error': None}
+        S.commands.append(c)
+    log(f'명령 등록 {c["command_id"]} {c["command"]} {c["parameters"]} (ttl {ttl:.0f}s)')
+    return c
+
+
+def status():
+    with S.lock:
+        iv = sorted(S.intervals)
+        return {
+            'link': S.link,
+            'since_last_rx_sec': None if S.last_rx is None else round(time.monotonic() - S.last_rx, 1),
+            'boots': S.boots,
+            'interval_sec': None if not iv else {
+                'n': len(iv), 'mean': round(sum(iv) / len(iv), 3), 'p50': round(iv[len(iv) // 2], 3),
+                'p99': round(iv[min(len(iv) - 1, int(len(iv) * 0.99))], 3), 'max': round(iv[-1], 3)},
+            'last_heartbeat': S.last_hb,
+            'commands': S.commands,
+            'events': S.events, 'captures': S.captures,
+        }
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):      # 기본 접속 로그 끔 (우리가 직접 찍음)
+        pass
+
+    def _send(self, code, obj):
+        data = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _auth(self):
+        if self.headers.get('Authorization') != f'Bearer {ARGS.token}':
+            log(f'401 {self.path} (Authorization: {self.headers.get("Authorization")})')
+            self._send(401, {'error': 'unauthorized'})
+            return False
+        return True
+
+    def _body(self):
+        n = int(self.headers.get('Content-Length') or 0)
+        return self.rfile.read(n) if n else b''
+
+    def do_GET(self):
+        if self.path == '/mock/status':
+            return self._send(200, status())
+        self._send(404, {'error': 'not found'})
+
+    def do_POST(self):
+        raw = self._body()
+        if self.path == '/mock/command':
+            try:
+                return self._send(200, add_command(json.loads(raw)))
+            except (ValueError, KeyError) as e:
+                return self._send(400, {'error': str(e)})
+        if not self.path.startswith('/api/'):
+            return self._send(404, {'error': 'not found'})
+        if not self._auth():
+            return
+        if ARGS.delay:
+            time.sleep(ARGS.delay)
+        if self.path == '/api/robot/heartbeat':
+            try:
+                b = json.loads(raw)
+            except ValueError:
+                return self._send(400, {'error': 'invalid json'})
+            errs = validate_hb(b)
+            if errs:
+                log(f'400 heartbeat: {errs}')
+                return self._send(400, {'error': errs})
+            return self._send(200, handle_heartbeat(b))
+        if self.path == '/api/robot/events':
+            with S.lock:
+                S.events += 1
+            try:
+                b = json.loads(raw)
+                log(f'EVENT {b.get("type")} {b.get("event_id")} {b.get("message_id")}')
+                return self._send(200, {'ok': True, 'message_id': b.get('message_id')})
+            except ValueError:
+                return self._send(400, {'error': 'invalid json'})
+        if self.path == '/api/robot/captures':
+            with S.lock:
+                S.captures += 1
+            log(f'CAPTURE {len(raw)} bytes ({self.headers.get("Content-Type", "")[:40]})')
+            return self._send(200, {'ok': True})
+        self._send(404, {'error': 'not found'})
+
+
+def watchdog():
+    """서버 판정 흉내: 10초 미수신 '연결 확인 중', 30초 '응답 없음'."""
+    while True:
+        time.sleep(0.5)
+        with S.lock:
+            if S.last_rx is None:
+                continue
+            gap = time.monotonic() - S.last_rx
+            new = 'lost' if gap >= 30 else 'checking' if gap >= 10 else S.link
+            if new != S.link:
+                S.link = new
+                log({'checking': '⚠ 10초 미수신 → 연결 확인 중', 'lost': '✖ 30초 미수신 → 응답 없음'}[new])
+
+
+def main():
+    global ARGS
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--host', default='0.0.0.0')
+    ap.add_argument('--port', type=int, default=8080)
+    ap.add_argument('--token', default='dev-token')
+    ap.add_argument('--log', default=None, help='받은 heartbeat 를 JSONL 로 저장')
+    ap.add_argument('--quiet', type=int, default=10, help='heartbeat N개마다 한 줄 (0=전부). 이상·명령은 항상 출력')
+    ap.add_argument('--delay', type=float, default=0.0, help='응답 지연(초), 느린 서버 흉내')
+    ARGS = ap.parse_args()
+    threading.Thread(target=watchdog, daemon=True).start()
+    srv = ThreadingHTTPServer((ARGS.host, ARGS.port), Handler)
+    log(f'Mock 서버 http://{ARGS.host}:{ARGS.port} (token {ARGS.token})')
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == '__main__':
+    main()
