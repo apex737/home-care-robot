@@ -31,6 +31,7 @@
 | 날짜 | 한 일 | 막힌 점 / 메모 |
 |---|---|---|
 | 12/12 | `tb3_core` 패키지: `heartbeat.py`(HeartbeatBuilder, CommandTracker, pytest 10개), `http_sender.py`(전송 스레드), `patrol.py`(tick 기반 순찰 상태기계), `robot_node.py`(mode·순찰·heartbeat), `robot.launch.py`, `config/robot.yaml`. `mock_server/mock_server.py`, `analyze_heartbeats.py`. 90초 연동 확인(명령 주입→unsupported_command→ACK) 후 30분 시험(15분에 서버 90초 끔) | ① use_sim_time 이면 ROS 타이머가 Gazebo 시계를 따라 heartbeat 주기가 1.10s로 늘어남 → heartbeat 타이머만 STEADY 시계. ② 순찰·heartbeat·명령을 한 노드에 둔 이유: heartbeat 값이 모두 이 노드에서 정해져 노드를 나누면 동기화 문제가 생김 |
+| 12/12 | **이동 속도 개선**: `/cmd_vel` 기록으로 이동 시간을 직진/제자리 회전/정지로 분해 → 1.5m 이동 23~29s 중 도착 후 목표 yaw 맞추기 회전이 5~7s(0.3~0.5rad/s, 거실 복귀는 매번 180°). `room_goals` yaw를 생략 가능하게 하고(생략 시 '온 방향'), 순찰 방 2곳 yaw 제거 → 4회 이동 합계 99.5s → 53.5s(1회 평균 24.9s → 13.4s), 'Failed to make progress' 4회 → 0. 배터리: percentage 가 비면 전압(11.0~12.6V)으로 환산하는 대체 경로 추가(가짜 토픽으로 0.5·0.73 확인) | RotationShim 컨트롤러 + 최고 속도 0.26m/s + progress checker 완화도 시험했지만 yaw 제거 후 A/B 비교에서 효과 없음(53.5s vs 55.5s) → 되돌리고 NAV2 설정은 기존 유지 |
 
 ## 결과 보고
 
@@ -58,8 +59,8 @@
   - 서버 끔 90초: 로봇은 ConnectionError를 한 번만 경고하고 순찰 계속(그 사이 도착 2회), 서버 재시작 후 바로 복구(seq 979)
   - 명령: simulate_mmwave 주입 → 1번 실행(아직 핸들러 없음 → failed `unsupported_command`) → 다음 heartbeat에 결과 → ACK 후 보고 중지
 - 남은 문제 / 다음 스텝에 넘길 것
-  - **battery 는 시뮬에서 null** (`/battery_state` 없음). 서버가 숫자만 받는다면 서버·약품 담당과 null 허용 여부 확인 필요
-  - **이동이 느림** (Step 2와 같음): 1.7m 평균 27s. 순찰 1바퀴 66초. 데모에 문제되면 DWB 속도·회전 파라미터 조정
+  - **battery 는 시뮬에서 null** (`/battery_state` 없음). 서버가 숫자만 받는다면 서버·약품 담당과 null 허용 여부 확인 필요. 실물은 turtlebot3_node 가 OpenCR 전압 측정값으로 `/battery_state` 발행(Pi ADC 불필요) → 12/21에 percentage 값이 오는지 확인
+  - ~~이동이 느림~~ → 12/12 해결: 원인은 도착 후 yaw 맞추기 회전. 순찰 목표 yaw 생략으로 1회 이동 평균 24.9s → 13.4s (진행 기록 참고). Step 6 접근 정차는 사람을 바라봐야 하므로 yaw 지정 → 도착 회전 5~7s 남음
   - 순찰 지점은 방 대표 좌표 2곳뿐. 360° 둘러보기(능동 인지)는 Step 4·5에서 판단 정책 스킬로 붙임
   - Step 5: `CommandTracker` 에 `simulate_mmwave`·`end_emergency` 핸들러 등록, 응급 중 다른 명령은 `busy_emergency`. `Patrol.stop()`/`resume()` 으로 순찰 중단·재개
   - Step 7: heartbeat는 재전송하지 않지만(설계대로), events·captures 는 SQLite 큐로 재전송해야 함

@@ -50,6 +50,8 @@ class RobotNode(Node):
         p('go_to_timeout', 90.0)
         p('autostart_patrol', True)
         p('battery_topic', '/battery_state')
+        p('battery_empty_v', 11.0)            # percentage 가 없을 때 전압 환산: 3S LiPo 11.1V 기준
+        p('battery_full_v', 12.6)
         p('camera_topic', '/camera/camera_info')
         p('camera_msg_type', 'camera_info')   # camera_info / compressed / raw
         p('camera_stale_sec', 3.0)
@@ -69,6 +71,8 @@ class RobotNode(Node):
         self.sender = HeartbeatSender(url, token, timeout_sec=g('http_timeout'), logger=self._log_level)
 
         self.battery = None
+        self.batt_empty_v = g('battery_empty_v')
+        self.batt_full_v = g('battery_full_v')
         self.create_subscription(BatteryState, g('battery_topic'), self._on_battery, 10)
         self.camera_stale_sec = g('camera_stale_sec')
         self._camera_last = None
@@ -86,10 +90,14 @@ class RobotNode(Node):
 
     # ------------------------------------------------------------------ 입력
     def _on_battery(self, msg):
+        """실물: turtlebot3_node 가 OpenCR 보드에서 잰 배터리 전압으로 /battery_state 발행 (Pi 에 ADC 불필요).
+        percentage 가 유효하면 그대로, 비어 있으면(NaN·0) 전압을 3S LiPo 범위로 선형 환산한다."""
         pct = msg.percentage
-        if math.isnan(pct):
-            return
-        self.battery = pct / 100.0 if pct > 1.0 else pct     # 드라이버에 따라 0~100 으로 오는 경우 대비
+        if not math.isnan(pct) and pct > 0.0:
+            self.battery = pct / 100.0 if pct > 1.0 else pct     # 드라이버에 따라 0~100 으로 오는 경우 대비
+        elif msg.voltage > 0.0:
+            # 전압-잔량은 실제로는 비선형(방전 곡선)이라 대략값. 데모의 '배터리 낮음' 표시 정도로만 쓴다
+            self.battery = (msg.voltage - self.batt_empty_v) / (self.batt_full_v - self.batt_empty_v)
 
     def _on_camera(self, _msg):
         self._camera_last = time.monotonic()

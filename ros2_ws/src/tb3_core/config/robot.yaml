@@ -16,7 +16,9 @@ tb3_robot:
     go_to_timeout: 90.0
     autostart_patrol: true                 # NAV2·위치 추정이 준비되면 자동으로 순찰 시작
 
-    battery_topic: /battery_state          # 실물 turtlebot3_node 가 발행. 시뮬엔 없음 → battery null
+    battery_topic: /battery_state          # 실물 turtlebot3_node 가 OpenCR 전압 측정값으로 발행. 시뮬엔 없음 → battery null
+    battery_empty_v: 11.0                  # percentage 가 비어 오면 전압을 이 범위로 환산 (3S LiPo)
+    battery_full_v: 12.6
     camera_topic: /camera/camera_info      # 카메라 생존 확인용 (가벼운 토픽). 실물은 Pi 카메라 노드 토픽으로
     camera_msg_type: camera_info           # camera_info / compressed / raw
     camera_stale_sec: 3.0

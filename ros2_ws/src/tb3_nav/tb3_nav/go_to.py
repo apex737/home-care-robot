@@ -96,7 +96,7 @@ class GoTo:
         """target: 방 이름(str) 또는 (x, y). 받아들였으면 True, 바로 실패면 False(state=failed).
 
         이동 중에 새 목표를 주면 이전 목표를 대신한다(NAV2 선점). yaw 를 안 주면 방 이름은 설정의 yaw,
-        좌표는 '현재 위치에서 목표를 바라보는 방향'으로 정해 도착 후 불필요한 제자리 회전을 줄인다.
+        설정에도 없거나 좌표면 '현재 위치에서 목표를 바라보는 방향'으로 정해 도착 후 제자리 회전을 줄인다.
         """
         self._seq += 1
         seq = self._seq
@@ -115,12 +115,13 @@ class GoTo:
                 return self._finish(seq, FAILED, ERR_UNKNOWN_ROOM)
             x, y, room_yaw = goal
             if yaw is None:
-                yaw = room_yaw
+                yaw = room_yaw          # 설정에 yaw 가 없으면 None → 아래에서 '온 방향'
         else:
             x, y = float(target[0]), float(target[1])
-            if yaw is None:
-                p = self.pose()
-                yaw = math.atan2(y - p[1], x - p[0]) if p else 0.0
+        if yaw is None:
+            # 현재 위치 → 목표 방향을 도착 yaw 로: 도착 후 제자리 회전(느림)을 줄인다
+            p = self.pose()
+            yaw = math.atan2(y - p[1], x - p[0]) if p else 0.0
         self.target = {'room': room, 'x': x, 'y': y, 'yaw': yaw}
 
         if not self._client.wait_for_server(timeout_sec=1.0):

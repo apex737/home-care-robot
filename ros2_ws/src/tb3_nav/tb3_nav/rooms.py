@@ -4,7 +4,7 @@ ROS 에 의존하지 않는 순수 파이썬이라 윈도우에서도 pytest 로
 
     rooms = RoomMap.load('home-01_rooms.yaml')
     rooms.room_of(0.1, 0.2)     # 'living' / 'bedroom' / None(어느 방에도 없음)
-    rooms.goal_of('bedroom')    # (x, y, yaw) 또는 None
+    rooms.goal_of('bedroom')    # (x, y, yaw 또는 None) 또는 None(없는 방)
     rooms.in_lying_zone(1.7, 0.6)   # 'bed' / 'sofa' / None
 """
 import yaml
@@ -33,12 +33,11 @@ class RoomMap:
     def __init__(self, data):
         self.map_id = data.get('map_id')
         self.rooms = {k: [tuple(p) for p in v] for k, v in (data.get('rooms') or {}).items()}
-        self.goals = {k: tuple(v) for k, v in (data.get('room_goals') or {}).items()}
+        # room_goals: [x, y] 또는 [x, y, yaw]. yaw 가 없거나 null 이면 go_to 가 '온 방향'으로 정한다
+        self.goals = {k: (float(v[0]), float(v[1]), None if len(v) < 3 or v[2] is None else float(v[2]))
+                      for k, v in (data.get('room_goals') or {}).items()}
         self.lying_zones = {k: [tuple(p) for p in v]
                             for k, v in (data.get('lying_allowed_zones') or {}).items()}
-        for name, g in self.goals.items():
-            if len(g) != 3:
-                raise ValueError(f'room_goals.{name} 는 [x, y, yaw] 여야 함: {g}')
 
     @classmethod
     def load(cls, path):

@@ -40,7 +40,7 @@ def test_room_of_home01(rooms):
 def test_goals_inside_their_room(rooms):
     for name, (x, y, yaw) in rooms.goals.items():
         assert rooms.room_of(x, y) == name, f'{name} 대표 좌표가 방 밖에 있음'
-        assert -math.pi <= yaw <= math.pi
+        assert yaw is None or -math.pi <= yaw <= math.pi
 
 
 def test_goals_not_in_lying_zone(rooms):
@@ -52,3 +52,11 @@ def test_lying_zone(rooms):
     assert rooms.in_lying_zone(1.75, 0.6) == 'bed'
     assert rooms.in_lying_zone(0.0, 0.0) is None
     assert rooms.in_lying_zone(1.55, 0.6, margin=0.1) == 'bed'
+
+
+def test_goal_yaw_optional():
+    r = RoomMap({'room_goals': {'a': [1, 2], 'b': [1, 2, None], 'c': [1, 2, 0.5]}})
+    assert r.goal_of('a') == (1.0, 2.0, None)
+    assert r.goal_of('b') == (1.0, 2.0, None)
+    assert r.goal_of('c') == (1.0, 2.0, 0.5)
+    assert r.goal_of('zzz') is None
