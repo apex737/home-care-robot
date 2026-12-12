@@ -77,6 +77,7 @@ def _spawn(context):
     ox, oy, oz, r, p, yw = figure_pose(pose, float(lc('x')), float(lc('y')), float(lc('yaw')))
     sdf = os.path.join(get_package_share_directory('tb3_home'), 'models', 'mannequin_175', 'model.sdf')
     args = ['-entity', lc('name'), '-file', sdf, '-timeout', '60']
+    oz += float(lc('z'))                           # 바닥 높이 (침대·소파 위에 눕힐 때 가구 높이)
     for k, v in zip(('-x', '-y', '-z', '-R', '-P', '-Y'), (ox, oy, oz + 0.001, r, p, yw)):
         args += [k, f'{v:.4f}']
     return [Node(package='gazebo_ros', executable='spawn_entity.py', output='screen', arguments=args)]
@@ -88,6 +89,7 @@ def generate_launch_description():
         DeclareLaunchArgument('x', default_value='0.6'),
         DeclareLaunchArgument('y', default_value='0.0'),
         DeclareLaunchArgument('yaw', default_value='1.5708'),
+        DeclareLaunchArgument('z', default_value='0.0', description='바닥 높이 (침대 위 0.15)'),
         DeclareLaunchArgument('name', default_value='figure'),
         OpaqueFunction(function=_spawn),
     ])

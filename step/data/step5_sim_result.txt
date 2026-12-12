@@ -1,0 +1,83 @@
+[   5.5s] 로봇 순찰 시작 OK
+[   5.5s] === A: 경로 A simulate_mmwave (1.5, 0.0)
+[   6.3s] A emergency_started evt-20261212-0001-01 source=simulation severity=suspected target={'x': 1.5, 'y': 0.0} evidence=None 명령→수신 0.355s
+[   6.8s] A heartbeat mode=emergency event_id=evt-20261212-0001 nav=moving
+[   6.8s] A 명령 결과 completed None
+[   8.8s] A 응급 중 두 번째 simulate_mmwave → failed (busy_emergency)
+[  23.8s] A 접근 arrived pose={'x': 0.765, 'y': -0.039, 'yaw': 0.257} 목표 좌표까지 0.74m
+[  23.8s]    log: [1797080706.411396070] [tb3_robot]: *** 응급 시작 evt-20261212-0001 source=simulation severity=suspected target=(1.50, 0.00) (명령 cmd-001) — 이벤트 대기열까지 209ms
+[  23.8s]    log: [1797080706.505491831] [tb3_robot]: [경로 A] 접근점 (0.80, -0.00) 으로 출발 (좌표에서 0.7m)
+[  23.8s]    log: [1797080706.708574523] [tb3_robot]: 명령 cmd-001 simulate_mmwave → completed
+[  23.8s]    log: [1797080707.282766416] [tb3_robot]: 명령 결과 ACK: cmd-001
+[  23.8s]    log: [1797080708.180876878] [tb3_robot]: 명령 cmd-002 simulate_mmwave → failed (busy_emergency)
+[  23.8s]    log: [1797080709.181594142] [tb3_robot]: 명령 결과 ACK: cmd-002
+[  23.8s]    log: [1797080723.723525665] [tb3_robot]: [응급 evt-20261212-0001] 접근 이동 arrived 
+[  25.9s] A end_emergency → completed None, mode=patrol event_id=None OK
+[  25.9s] === B1: 침대 위 누움 (신고 안 해야 함)
+[  28.9s] 마네킹 lying_side (1.775, 0.7) yaw=1.5708 z=0.15 → OK
+[  99.3s] B1 70초 동안 emergency_started 없음 OK
+[ 100.6s] === B3: 바닥 누움 + 관찰 중 움직임 (신고 안 해야 함)
+[ 102.7s] 마네킹 lying_side (1.85, -0.45) yaw=3.141592653589793 z=0.0 → OK
+[ 138.5s] B3 관찰 중 마네킹 흔들기 8.4s
+[ 138.5s]    log: [1797080824.945763873] [tb3_robot]: [경로 B] lying_candidate_far: lying conf=0.801 거리 1.03m 위치=(1.83, -0.52) → 다가가서 관찰 (1.18, -0.25)
+[ 138.5s]    log: [1797080825.072472261] [tb3_robot]: [경로 B] 다시 보기: (1.18, -0.25) 에서 사람 (1.83, -0.52) 쪽 바라봄
+[ 138.5s]    log: [1797080827.580257278] [tb3_robot]: [경로 B] 접근 도착 → 관찰
+[ 138.5s]    log: [1797080827.709878448] [tb3_robot]: [정책] keep_observing (settling) posture=lying lying=True act=moving surface=floor zone=None still=0.0s not_lying=0.0s repos=0
+[ 138.5s]    log: [1797080830.244483612] [tb3_robot]: [정책] keep_observing (lying_watch_stillness) posture=lying lying=True act=stationary surface=floor zone=None still=0.2s not_lying=0.0s repos=0
+[ 138.5s]    log: [1797080833.326922111] [tb3_robot]: [정책] keep_observing (waiting_posture) posture=unknown lying=False act=stationary surface=floor zone=None still=2.1s not_lying=0.2s repos=0
+[ 138.5s]    log: [1797080835.612213603] [tb3_robot]: [정책] dismiss (moved_within_observation) posture=unknown lying=False act=moving surface=floor zone=None still=2.1s not_lying=2.5s repos=0
+[ 138.5s] B3 결과: emergency_started 없음, dismiss=['[1797080835.612213603] [tb3_robot]: [정책] dismiss (moved_within_observation) posture=unknown lying=False act=moving surface=floor zone=None still=2.1s not_lying=2.5s repos=0']
+[ 139.7s] === B4: 머리가 로봇 쪽 누움(거실 순찰 경로 정면) → 다시 보기 → 신고
+[ 143.8s] 마네킹 lying_side (-0.75, 0.0) yaw=0.0 z=0.0 → OK
+[ 249.5s]    log: [1797080858.655689432] [tb3_robot]: [경로 B] lying_candidate: lying conf=0.662 surface=floor 위치=(-0.69, -0.05) → 정지·관찰
+[ 249.5s]    log: [1797080858.751593040] [tb3_robot]: [경로 B] 관찰 중 로봇 움직임 v=0.046 w=0.023 nav=idle → 대기 다시
+[ 249.5s]    log: [1797080858.893091401] [tb3_robot]: [정책] keep_observing (settling) posture=unknown lying=False act=unknown surface=floor zone=None still=0.0s not_lying=0.0s repos=0
+[ 249.5s]    log: [1797080861.370964496] [tb3_robot]: [정책] keep_observing (waiting_posture) posture=unknown lying=False act=unknown surface=floor zone=None still=0.0s not_lying=0.2s repos=0
+[ 249.5s]    log: [1797080862.029703554] [tb3_robot]: [경로 B] 관찰 중 로봇 움직임 v=-0.003 w=-0.154 nav=idle → 대기 다시
+[ 249.5s]    log: [1797080862.147680474] [tb3_robot]: [정책] keep_observing (settling) posture=unknown lying=False act=unknown surface=floor zone=None still=0.0s not_lying=0.0s repos=0
+[ 249.5s]    log: [1797080864.799849209] [tb3_robot]: [정책] keep_observing (waiting_posture) posture=unknown lying=False act=unknown surface=floor zone=None still=0.0s not_lying=0.2s repos=0
+[ 249.5s]    log: [1797080868.519072774] [tb3_robot]: [정책] reposition (posture_unclear_change_viewpoint) posture=sitting lying=False act=unknown surface=floor zone=None still=0.0s not_lying=4.0s repos=0
+[ 249.5s]    log: [1797080868.612374049] [tb3_robot]: [경로 B] 다시 보기 후보 6곳 (시도 최대 4)
+[ 249.5s]    log: [1797080868.721044953] [tb3_robot]: [경로 B] 다시 보기: (-0.64, -0.59) 에서 사람 (-0.69, -0.04) 쪽 바라봄
+[ 249.5s]    log: [1797080904.527057104] [tb3_robot]: [경로 B] 다시 보기 지점 도착 (1회째) → 관찰
+[ 249.5s]    log: [1797080904.788597916] [tb3_robot]: [정책] keep_observing (settling) posture=lying lying=True act=stationary surface=floor zone=None still=0.0s not_lying=0.0s repos=1
+[ 249.5s]    log: [1797080907.111502054] [tb3_robot]: [정책] keep_observing (lying_watch_stillness) posture=lying lying=True act=stationary surface=floor zone=None still=0.2s not_lying=0.0s repos=1
+[ 249.5s]    log: [1797080908.365692144] [tb3_robot]: [경로 B] 관찰 중 로봇 움직임 v=-0.000 w=-0.127 nav=arrived → 대기 다시
+[ 249.5s]    log: [1797080908.502283778] [tb3_robot]: [정책] keep_observing (settling) posture=lying lying=True act=stationary surface=floor zone=None still=0.0s not_lying=0.0s repos=1
+[ 249.5s]    log: [1797080909.436126342] [tb3_robot]: [경로 B] 관찰 중 로봇 움직임 v=-0.000 w=-0.106 nav=arrived → 대기 다시
+[ 249.5s]    log: [1797080911.400051498] [tb3_robot]: [경로 B] 관찰 중 로봇 움직임 v=0.000 w=-0.125 nav=arrived → 대기 다시
+[ 249.5s]    log: [1797080912.457753735] [tb3_robot]: [경로 B] 관찰 중 로봇 움직임 v=-0.001 w=-0.129 nav=arrived → 대기 다시
+[ 249.5s]    log: [1797080914.393346871] [tb3_robot]: [경로 B] 관찰 중 로봇 움직임 v=-0.004 w=-0.215 nav=arrived → 대기 다시
+[ 249.5s]    log: [1797080916.955034795] [tb3_robot]: [경로 B] 관찰 중 로봇 움직임 v=0.000 w=-0.203 nav=arrived → 대기 다시
+[ 249.5s]    log: [1797080919.563193309] [tb3_robot]: [정책] keep_observing (lying_watch_stillness) posture=lying lying=True act=stationary surface=floor zone=None still=0.2s not_lying=0.0s repos=1
+[ 249.5s]    log: [1797080926.759882545] [tb3_robot]: [경로 B] 관찰 중 로봇 움직임 v=0.000 w=-0.257 nav=arrived → 대기 다시
+[ 249.5s]    log: [1797080926.879205114] [tb3_robot]: [정책] keep_observing (settling) posture=lying lying=True act=stationary surface=floor zone=None still=0.0s not_lying=0.0s repos=1
+[ 249.5s]    log: [1797080929.529935166] [tb3_robot]: [정책] keep_observing (lying_watch_stillness) posture=lying lying=True act=stationary surface=floor zone=None still=0.2s not_lying=0.0s repos=1
+[ 249.5s]    log: [1797080934.683223084] [tb3_robot]: [정책] reposition (observe_timeout_change_viewpoint) posture=lying lying=True act=stationary surface=floor zone=None still=5.3s not_lying=0.0s repos=1
+[ 249.5s]    log: [1797080934.822166266] [tb3_robot]: [경로 B] 다시 보기 후보 0곳 (시도 최대 0)
+[ 249.5s]    log: [1797080934.929388865] [tb3_robot]: [경로 B] 목표 지점에 갈 수 없음 → 이 자리에서 관찰
+[ 249.5s]    log: [1797080935.026932589] [tb3_robot]: [정책] keep_observing (settling) posture=lying lying=True act=stationary surface=floor zone=None still=0.0s not_lying=0.0s repos=2
+[ 249.5s]    log: [1797080937.089826279] [tb3_robot]: [경로 B] 관찰 중 로봇 움직임 v=0.000 w=-0.236 nav=arrived → 대기 다시
+[ 249.5s]    log: [1797080939.575747467] [tb3_robot]: [정책] keep_observing (lying_watch_stillness) posture=lying lying=True act=stationary surface=floor zone=None still=0.2s not_lying=0.0s repos=2
+[ 249.5s]    log: [1797080949.348148386] [tb3_robot]: [정책] report_emergency (lying_on_floor_still) posture=lying lying=True act=stationary surface=floor zone=None still=10.0s not_lying=0.0s repos=2
+[ 249.5s]    log: [1797080949.373149942] [tb3_robot]: *** 응급 시작 evt-20261212-0002 source=robot_camera severity=emergency target=(-0.65, 0.02) (lying_on_floor_still still=10.0s) — 이벤트 대기열까지 1ms
+[ 249.5s]    log: [1797080949.589208114] [tb3_robot]: [응급 evt-20261212-0002] 접근 이동 arrived 
+[ 249.5s] B4 emergency_started evt-20261212-0002-01 evidence={'posture': 'lying', 'surface': 'floor', 'activity': 'stationary', 'voice_response': 'unknown'} target={'x': -0.646, 'y': 0.024}
+[ 249.5s] B4 결과: 다시 보기 4줄, 신고 있음
+[ 250.8s] B4 end_emergency → completed None, mode=patrol event_id=None OK
+[ 252.1s] === B2: 바닥 누움 정지 (신고해야 함)
+[ 254.3s] 마네킹 lying_side (1.85, -0.45) yaw=3.141592653589793 z=0.0 → OK
+[ 282.5s]    log: [1797080966.691716203] [tb3_robot]: [경로 B] lying_candidate_far: lying conf=0.689 거리 1.18m 위치=(1.82, -0.56) → 다가가서 관찰 (1.19, -0.25)
+[ 282.5s]    log: [1797080966.778071029] [tb3_robot]: [경로 B] 다시 보기: (1.19, -0.25) 에서 사람 (1.82, -0.56) 쪽 바라봄
+[ 282.5s]    log: [1797080969.828333581] [tb3_robot]: [경로 B] 접근 도착 → 관찰
+[ 282.5s]    log: [1797080969.907410766] [tb3_robot]: [정책] keep_observing (settling) posture=lying lying=True act=stationary surface=floor zone=None still=0.0s not_lying=0.0s repos=0
+[ 282.5s]    log: [1797080972.444198788] [tb3_robot]: [정책] keep_observing (lying_watch_stillness) posture=lying lying=True act=stationary surface=floor zone=None still=0.2s not_lying=0.0s repos=0
+[ 282.5s]    log: [1797080982.320020785] [tb3_robot]: [정책] report_emergency (lying_on_floor_still) posture=lying lying=True act=stationary surface=floor zone=None still=10.1s not_lying=0.0s repos=0
+[ 282.5s]    log: [1797080982.345739443] [tb3_robot]: *** 응급 시작 evt-20261212-0003 source=robot_camera severity=emergency target=(1.78, -0.52) (lying_on_floor_still still=10.1s) — 이벤트 대기열까지 1ms
+[ 282.5s]    log: [1797080982.513843783] [tb3_robot]: [응급 evt-20261212-0003] 접근 이동 arrived 
+[ 282.5s] B2 emergency_started evt-20261212-0003-01 source=robot_camera severity=emergency room=bedroom target={'x': 1.775, 'y': -0.518} evidence={'posture': 'lying', 'surface': 'floor', 'activity': 'stationary', 'voice_response': 'unknown'} (배치 후 30s)
+[ 282.7s] B2 heartbeat mode=emergency event_id=evt-20261212-0003 person={'detected': True, 'confidence': 0.816, 'room': 'bedroom', 'posture': 'lying', 'activity': 'stationary', 'observation_quality': 'valid', 'observed_at': '2026-12-12T22:09:42.844+09:00'}
+[ 282.7s] B2 사람 위치 추정 오차(몸 중심 기준) 0.1m
+[ 284.8s] B2 end_emergency → completed None, mode=patrol event_id=None OK
+[ 325.0s] B2 종료 후 40초 재신고 없음 OK
+[ 327.2s] === 결과 {'A': True, 'B1': True, 'B3': True, 'B4': True, 'B2': True}

@@ -24,7 +24,10 @@ tb3_vision:
     window_sec: 2.0               # 시간 누적 창 (초). 프레임 수가 아니라 시간 → Pi 5fps·웹캠 14fps 에서 같은 기준
     lying_ratio: 0.7              # 창의 70% 이상 누움이면 lying 확정
     activity_sec: 1.5             # 움직임 판정 창 (초)
-    moving_thresh: 0.02           # 키포인트 이동 / bbox 대각선 중앙값 (5fps 프레임 간격 기준으로 환산)
+    moving_thresh: 0.05           # 창 앞·뒤 절반 키포인트 중앙 위치 이동 / bbox 대각선. 정지 떨림 최대 0.025(시뮬), 흔들기 약 0.15
+    min_diag_px: 200.0            # 움직임 정규화의 최소 박스 대각선 (멀리 작은 사람의 떨림 억제)
+    odom_topic: /odom             # 움직임 판정에서 카메라 회전을 빼는 데 씀. 웹캠·녹화 영상이면 '' (보정 안 함)
+    camera_hfov: 0.942            # 카메라 수평 화각 rad (Pi 카메라 54°, 실물 실측 후 갱신)
     stale_sec: 2.0                # 영상이 이만큼 끊기면 observation_quality=unavailable
 
     timezone: Asia/Seoul

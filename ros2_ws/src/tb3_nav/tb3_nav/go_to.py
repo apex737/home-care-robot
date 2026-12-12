@@ -87,6 +87,18 @@ class GoTo:
         tr = t.transform.translation
         return (tr.x, tr.y, quaternion_to_yaw(t.transform.rotation))
 
+    def pose_at(self, stamp_sec):
+        """stamp_sec(ROS 시간, 초) 시각의 로봇 위치. 영상이 찍힌 순간 위치로 사람 위치를 계산할 때 씀
+        (순찰 중 회전하면서 추론 지연 0.2초만 어긋나도 1m 앞 사람이 0.2m 넘게 빗나감). TF 에 없으면 최신 위치."""
+        if stamp_sec:
+            try:
+                t = self._tf_buffer.lookup_transform(self.map_frame, self.base_frame, Time(seconds=stamp_sec))
+                tr = t.transform.translation
+                return (tr.x, tr.y, quaternion_to_yaw(t.transform.rotation))
+            except TransformException:
+                pass
+        return self.pose()
+
     def room(self):
         p = self.pose()
         return self.rooms.room_of(p[0], p[1]) if p else None

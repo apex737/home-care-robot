@@ -197,3 +197,85 @@ def test_activity_stationary_vs_moving(fps):
               for i in range(2 * fps)]
     t = feed(tr, frames, fps)
     assert tr.observation(t)['activity'] == 'moving'
+
+
+def test_activity_ignores_left_right_label_swap():
+    # 정지한 사람인데 모델이 매 프레임 좌우 라벨을 바꿈 (12/12 Gazebo 대각선 누움에서 '움직임' 오판)
+    from tb3_vision.posture import MIRROR
+    base = [[100.0 + 20 * k, 200.0 + (15 if k % 2 else -15)] for k in range(17)]
+    swapped = [base[MIRROR[k]] for k in range(17)]
+    tr = PostureTracker(activity_sec=1.5)
+    frames = [frame(0.9, 'lying', box=(80, 150, 450, 260), kxy=base if i % 2 else swapped) for i in range(10)]
+    t = feed(tr, frames, 5)
+    assert tr.observation(t)['activity'] == 'stationary'
+
+
+@pytest.mark.parametrize('fps', [5, 14])
+def test_activity_ignores_keypoint_jitter(fps):
+    # 정지한 사람인데 키포인트가 프레임마다 ±6px 떨림 (12/12 Gazebo 대각선 장면, bbox 대각선 약 185px)
+    import random
+    rnd = random.Random(1)
+    base = [[100.0 + 8 * k, 200.0 + 3 * k] for k in range(17)]
+    frames = [frame(0.9, 'lying', box=(90, 190, 250, 280),
+                    kxy=[[x + rnd.uniform(-6, 6), y + rnd.uniform(-6, 6)] for x, y in base]) for _ in range(3 * fps)]
+    tr = PostureTracker(activity_sec=1.5)
+    t = feed(tr, frames, fps)
+    assert tr.observation(t)['activity'] == 'stationary'
+
+
+def test_activity_small_far_box_jitter_is_stationary():
+    # 1.6m 밖 작은 사람(박스 대각선 약 80px), 키포인트 ±4px 떨림
+    import random
+    rnd = random.Random(2)
+    base = [[300.0 + 4 * k, 250.0 + 1 * k] for k in range(17)]
+    frames = [frame(0.8, 'lying', box=(295, 240, 370, 270),
+                    kxy=[[x + rnd.uniform(-4, 4), y + rnd.uniform(-4, 4)] for x, y in base]) for _ in range(15)]
+    tr = PostureTracker(activity_sec=1.5)
+    t = feed(tr, frames, 7)
+    assert tr.observation(t)['activity'] == 'stationary'
+
+
+
+def _rotating_frames(yaw_rate, fps=5, sec=3.0, hfov=0.942, W=640):
+    """정지한 사람을 도는 카메라로 찍은 프레임 (로봇 yaw 가 yaw_rate 로 증가 → 사람이 화면 오른쪽으로 밀림)"""
+    import math
+    cx, fl = W / 2, (W / 2) / math.tan(hfov / 2)
+    base = [[250.0 + 8 * k, 300.0 + 2 * k] for k in range(17)]
+    out = []
+    for i in range(int(sec * fps)):
+        yaw = yaw_rate * i / fps
+        kx = [[cx + fl * math.tan(math.atan((x - cx) / fl) + yaw), y] for x, y in base]
+        f = frame(0.9, 'lying', box=(240, 290, 400, 340), kxy=kx)
+        f['width'] = W
+        out.append((f, yaw))
+    return out
+
+
+def test_activity_compensates_camera_rotation():
+    # 12/12 Gazebo: 정지 뒤에도 로봇이 0.05rad/s 로 돌아 정지 마네킹이 moving → 회전을 빼면 stationary
+    fr = _rotating_frames(0.05)
+    tr = PostureTracker(activity_sec=1.5)
+    t = 0.0
+    for f, _ in fr:
+        tr.update(f, t)
+        t += 0.2
+    assert tr.observation(t - 0.2)['activity'] == 'moving'          # 보정 없으면 오판
+    tr = PostureTracker(activity_sec=1.5)
+    t = 0.0
+    for f, yaw in fr:
+        tr.update(f, t, cam_yaw=yaw)
+        t += 0.2
+    o = tr.observation(t - 0.2)
+    assert o['activity'] == 'stationary' and o['activity_score'] < 0.01
+
+
+def test_activity_real_motion_survives_compensation():
+    # 카메라는 돌고 사람도 실제로 움직임 → 보정 후에도 moving
+    fr = _rotating_frames(0.05)
+    tr = PostureTracker(activity_sec=1.5)
+    t = 0.0
+    for i, (f, yaw) in enumerate(fr):
+        f = dict(f, kx=[[x + 15 * i, y] for x, y in f['kx']])
+        tr.update(f, t, cam_yaw=yaw)
+        t += 0.2
+    assert tr.observation(t - 0.2)['activity'] == 'moving'

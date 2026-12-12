@@ -4,7 +4,7 @@
 관제에서 응급을 해제하면 로봇이 `end_emergency` 를 받아 종료하고 순찰로 돌아간다. 네트워크가 끊겨도 응급 이벤트를 잃지 않게 로컬 큐에 보관했다가 다시 보낸다.
 
 ## 완료 기준
-- [ ] heartbeat 응답 `end_emergency` → 응급 종료 → `emergency_ended` → 순찰 복귀
+- [ ] heartbeat 응답 `end_emergency` → 응급 종료 → `emergency_ended` → 순찰 복귀 (Step 5 에서 기본 동작 구현: event_id 확인, 종료 이벤트, 순찰 재개. 영상 정리·큐 확인은 여기서)
 - [ ] `command_result` 를 서버가 `ack_command_id` 를 줄 때까지 매 heartbeat에 재보고
 - [ ] 서버를 끄고 응급 이벤트 발생 → 서버 재시작 후 빠짐없이 도착 (중복 저장 없음)
 - [ ] 로봇 프로세스 재시작 시 `boot_id` 가 바뀌고, 큐에 남은 이벤트가 재전송됨

@@ -1,6 +1,6 @@
-"""로봇 코어 노드: mode 관리 + 순찰 + heartbeat 리포터 (Step 3).
+"""로봇 코어 노드: mode 관리 + 순찰 + heartbeat 리포터 (Step 3) + 응급 시작 경로 A·B (Step 5).
 
-Step 5 의 응급 상태기계·판단 정책, Step 6·7 의 events/captures 전송도 이 노드에 붙인다.
+Step 6·7 의 접근 정차·captures·end_emergency 보강도 이 노드에 붙인다.
 한 노드에 모으는 이유: heartbeat 에 넣을 값(mode, nav_state, pose, room, event_id, command_result)이
 모두 여기서 결정되므로, 노드를 나누면 그 값들을 토픽으로 주고받는 동기화 문제가 생긴다.
 
@@ -8,8 +8,17 @@ Step 5 의 응급 상태기계·판단 정책, Step 6·7 의 events/captures 전
     ros2 launch tb3_core robot.launch.py server_url:=http://192.168.0.10:8080
 
 타이머 2개 (둘 다 ROS executor 스레드에서 돎 → 상태 변수에 락이 필요 없음)
-  - 0.2초 tick: 순찰 진행, 서버 응답(명령) 처리
+  - 0.2초 tick: 순찰 진행, 경로 B 관찰·판단, 서버 응답(명령) 처리
   - heartbeat_period(벽시계): heartbeat 만들어 전송 스레드에 맡김 (기다리지 않음)
+
+상태 (mode / 순찰 안의 세부 단계 sub)
+    patrol ─ sub=patrolling ──(정책: stop_and_observe)──▶ observing ──report_emergency──▶ emergency (경로 B)
+                   ▲                                       │  │
+                   └────────────── dismiss ────────────────┘  └─reposition─▶ repositioning ─도착─▶ observing
+    patrol/idle ──(명령 simulate_mmwave)──▶ emergency (경로 A: 이벤트 먼저 보내고 좌표 접근점으로 출발)
+    emergency ──(명령 end_emergency)──▶ patrol (그 자리는 ignore_after_end_sec 동안 다시 신고 안 함)
+    응급 중 end_emergency 외 명령 → failed(busy_emergency)
+판단은 tb3_core.policy.decide() 가 하고, 이 노드는 고른 스킬을 실행만 한다.
 """
 import json
 import math
@@ -20,14 +29,20 @@ import rclpy
 from ament_index_python.packages import get_package_share_directory
 from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import BatteryState, CameraInfo, CompressedImage, Image
 from std_msgs.msg import String
 
-from tb3_core.heartbeat import CommandTracker, HeartbeatBuilder, person_unavailable
+from tb3_core.events import EventIdGen, EventSender, Incident
+from tb3_core.geometry import GroundProjector, point_toward, side_views
+from tb3_core.heartbeat import COMPLETED, FAILED, CommandTracker, HeartbeatBuilder, person_unavailable
 from tb3_core.http_sender import HeartbeatSender
 from tb3_core.patrol import Patrol
-from tb3_nav.go_to import GoTo
+from tb3_core.policy import Finding, PolicyConfig, decide
+from tb3_nav.go_to import ARRIVED, GoTo
+from tb3_nav.go_to import FAILED as NAV_FAILED
 from tb3_nav.rooms import RoomMap
 
 CAMERA_TYPES = {'camera_info': CameraInfo, 'compressed': CompressedImage, 'raw': Image}
@@ -59,6 +74,37 @@ class RobotNode(Node):
         p('camera_stale_sec', 3.0)
         p('person_topic', '/person_observation')   # tb3_vision 출력 (JSON)
         p('person_stale_sec', 2.0)                 # 이보다 오래된 관찰이면 unavailable
+        # Step 5: 응급
+        p('event_id_file', '~/.tb3/event_ids.json')  # 날짜별 마지막 event_id 번호 (재시작해도 이어서)
+        p('approach_dist', 0.7)            # 경로 A: 좌표에서 이만큼 떨어진 접근점 (Step 6 에서 빈 곳 고르기 보강)
+        p('path_b_enabled', True)
+        p('camera_height', 0.107)          # 바닥 투영용 카메라 위치 (base_footprint 기준, m). 시뮬 waffle 값, 실물은 12/21 실측
+        p('camera_x', 0.069)
+        p('camera_y', -0.047)
+        p('camera_hfov', 0.942)            # Pi 카메라 약 54°
+        p('zone_margin', 0.20)             # 누워도 되는 구역 여유폭 (투영 오차)
+        p('settle_sec', 2.5)
+        p('observe_sec', 10.0)
+        p('observe_timeout_sec', 30.0)     # 한 자리 관찰 상한 (policy.py)
+        p('lost_sec', 3.0)
+        p('not_lying_sec', 4.0)
+        p('max_repositions', 2)
+        p('reposition_dists', [0.8, 0.55])
+        p('reposition_angles_deg', [90.0, -90.0, 60.0, -60.0, 120.0, -120.0])
+        p('wall_clearance', 0.25)          # 다시 보기 지점은 방 경계(벽 중심선)에서 이만큼 안쪽
+        p('ignore_radius', 0.6)            # dismiss·응급 종료한 자리 둘레는 한동안 다시 보지 않음
+        p('ignore_sec', 60.0)
+        p('ignore_after_end_sec', 300.0)
+        p('odom_topic', '/odom')
+        p('cmd_vel_topic', '/cmd_vel')
+        p('still_lin', 0.01)               # 오도메트리 속도가 이 아래면 정지 (m/s, rad/s)
+        p('still_ang', 0.1)                # 느린 미끄럼 회전(시뮬 0.02~0.07)은 비전이 회전 보정 → 확실한 회전만 '움직임'
+        p('face_deadband', 0.08)           # 관찰 중 사람 방향 유지: 이 각도(rad, 약 4.6°) 넘게 벗어나면 돌려 맞춤
+        p('face_gain', 1.0)                # 회전 속도 = gain × 각도 오차 (rad/s)
+        p('face_max_w', 0.06)              # still_ang(0.1) 아래로: 보정 회전이 관찰을 끊지 않게 (비전이 회전 보정)
+        p('moved_min_sec', 1.0)
+        p('approach_if_farther', 1.0)      # 경로 B: 사람이 이보다 멀면 다가가서 관찰
+        p('observe_dist', 0.7)             #   … 사람에서 이 거리까지
         g = lambda name: self.get_parameter(name).value   # noqa: E731
 
         self.rooms = RoomMap.load(g('rooms_file'))
@@ -66,13 +112,52 @@ class RobotNode(Node):
         self.patrol = Patrol(self.nav, g('patrol_rooms'), dwell_sec=g('dwell_sec'),
                              retry_wait_sec=g('retry_wait_sec'), logger=self.get_logger().info)
         self.mode = 'idle'
-        self.event_id = None      # Step 5: 응급 시작 시 발급
+        self.sub = 'patrolling'   # mode=patrol 일 때: patrolling / observing / repositioning
+        self.event_id = None      # 응급 중에만
+        self.incident = None
+        self.robot_id, self.map_id, self.tz_name = g('robot_id'), g('map_id'), g('timezone')
 
         self.hb = HeartbeatBuilder(g('robot_id'), g('map_id'), tz=g('timezone'))
-        self.cmds = CommandTracker(handlers={}, tz=g('timezone'), logger=self.get_logger().info)
+        self.cmds = CommandTracker(handlers={'simulate_mmwave': self._cmd_simulate_mmwave,
+                                             'end_emergency': self._cmd_end_emergency},
+                                   guard=self._command_guard, tz=g('timezone'), logger=self.get_logger().info)
         token = os.environ.get('TB3_SERVER_TOKEN', g('token'))
-        url = g('server_url').rstrip('/') + '/api/robot/heartbeat'
+        base = g('server_url').rstrip('/')
+        url = base + '/api/robot/heartbeat'
         self.sender = HeartbeatSender(url, token, timeout_sec=g('http_timeout'), logger=self._log_level)
+        self.events = EventSender(base + '/api/robot/events', token, logger=self._log_level)
+        self.ids = EventIdGen(g('event_id_file'), tz=g('timezone'))
+
+        # 경로 B
+        self.path_b = g('path_b_enabled')
+        self.approach_dist = g('approach_dist')
+        self.proj = GroundProjector(cam_height=g('camera_height'), cam_x=g('camera_x'), cam_y=g('camera_y'),
+                                    hfov=g('camera_hfov'))
+        self.zone_margin = g('zone_margin')
+        self.pcfg = PolicyConfig(settle_sec=g('settle_sec'), observe_sec=g('observe_sec'),
+                                 observe_timeout_sec=g('observe_timeout_sec'), lost_sec=g('lost_sec'),
+                                 not_lying_sec=g('not_lying_sec'), max_repositions=g('max_repositions'),
+                                 moved_min_sec=g('moved_min_sec'), approach_if_farther=g('approach_if_farther'))
+        self.observe_dist = g('observe_dist')
+        self.repo_dists = list(g('reposition_dists'))
+        self.repo_angles = [math.radians(a) for a in g('reposition_angles_deg')]
+        self.wall_clearance = g('wall_clearance')
+        self.ignore_radius, self.ignore_sec = g('ignore_radius'), g('ignore_sec')
+        self.ignore_after_end_sec = g('ignore_after_end_sec')
+        self.ignored = []          # [(x, y, until_mono)]
+        self.finding = None
+        self._repo_goals = []
+        self._last_decision = None
+        self._emerg_nav_reported = None
+        self._last_target = None
+        # 관찰할 때 로봇이 정말 멈췄는지: 이동 취소 후에도 2초 넘게 조금씩 회전하는 것을 12/12 시험에서 확인
+        self.still_lin, self.still_ang = g('still_lin'), g('still_ang')
+        self.face_deadband, self.face_gain, self.face_max_w = g('face_deadband'), g('face_gain'), g('face_max_w')
+        self.robot_moving = None
+        self._odom_twist = (0.0, 0.0)
+        self.create_subscription(Odometry, g('odom_topic'), self._on_odom, 10)
+        self.cmd_pub = self.create_publisher(Twist, g('cmd_vel_topic'), 10)
+        self._zero_until = 0.0
 
         self.battery = None
         self.batt_empty_v = g('battery_empty_v')
@@ -108,6 +193,36 @@ class RobotNode(Node):
             # 전압-잔량은 실제로는 비선형(방전 곡선)이라 대략값. 데모의 '배터리 낮음' 표시 정도로만 쓴다
             self.battery = (msg.voltage - self.batt_empty_v) / (self.batt_full_v - self.batt_empty_v)
 
+    def _on_odom(self, msg):
+        t = msg.twist.twist
+        # 차동 구동이라 옆(linear.y)으로는 못 움직인다. Gazebo 오도메트리는 y 에 미끄럼 값이 남아 제외
+        self.robot_moving = abs(t.linear.x) > self.still_lin or abs(t.angular.z) > self.still_ang
+        self._odom_twist = (t.linear.x, t.angular.z)
+
+    def _note_view(self, f):
+        """관찰을 시작한 방향(사람 → 로봇)을 기록. 다시 보기 후보에서 이미 본 방향을 빼는 데 씀."""
+        pose = self.nav.pose()
+        if f.position is not None and pose is not None:
+            f.view_dirs.append(math.atan2(pose[1] - f.position[1], pose[0] - f.position[0]))
+
+    def _face_person(self, f, pose):
+        """관찰 중 사람 추정 위치 쪽으로 방향 유지 (카메라 정면에 사람).
+        12/12 Gazebo: 정지 명령 뒤에도 로봇이 0.05~0.07rad/s 로 돌아 사람이 화면 밖으로 밀려나 '놓침' →
+        누움 확정까지 잡은 시점을 잃음. 실물에서도 사람이 화면 가장자리에서 잘리지 않게 하는 효과.
+        보정 회전은 face_max_w(< still_ang) 로 제한해 관찰을 끊지 않는다(비전이 회전 보정)."""
+        if f.position is None or pose is None or self.nav.state == 'moving' or time.monotonic() < self._zero_until:
+            return
+        e = math.atan2(f.position[1] - pose[1], f.position[0] - pose[0]) - pose[2]
+        e = math.atan2(math.sin(e), math.cos(e))
+        t = Twist()
+        if abs(e) > self.face_deadband:
+            t.angular.z = max(-self.face_max_w, min(self.face_max_w, self.face_gain * e))
+        self.cmd_pub.publish(t)
+
+    def _hold_still(self, sec=1.0):
+        """이동 취소 직후 0 속도를 잠깐 보내 확실히 세운다 (NAV2 목표가 없을 때만 부름)."""
+        self._zero_until = time.monotonic() + sec
+
     def _on_camera(self, _msg):
         self._camera_last = time.monotonic()
 
@@ -118,16 +233,40 @@ class RobotNode(Node):
         except ValueError:
             self.get_logger().warning('person_observation JSON 해석 실패', throttle_duration_sec=10.0)
 
-    def _person(self):
-        """heartbeat person 필드. 비전 노드가 없거나 관찰이 오래됐으면 관찰 불가(detected=null).
-        person.room 은 로봇 카메라로 본 사람이므로 '로봇이 있는 방'으로 근사한다(깊이 없는 RGB 라 거리 미상)."""
+    def _fresh_obs(self):
         o = self.person_obs
         if o is None or time.monotonic() - self._person_mono > self.person_stale_sec:
+            return None
+        return o
+
+    def _ground(self, o, pose):
+        """관찰의 사람 박스 → (surface, zone, (x, y), 박스 아래 잘림) 또는 None(박스 없음). 바닥 투영 (geometry.py)."""
+        box = o.get('box') if o.get('detected') else o.get('frame_box')
+        pose = self.nav.pose_at(o.get('image_stamp')) or pose   # 영상이 찍힌 순간의 로봇 위치
+        if box is None or pose is None:
+            return None
+        pos, surface = self.proj.person_ground(box, o.get('image_size'), pose)
+        zone = self.rooms.in_lying_zone(pos[0], pos[1], margin=self.zone_margin) if pos else None
+        size = o.get('image_size') or [0, 0]
+        return surface, zone, pos, box[3] >= size[1] - 2
+
+    def _person(self):
+        """heartbeat person 필드. 비전 노드가 없거나 관찰이 오래됐으면 관찰 불가(detected=null).
+        person.room: 사람 박스 아래점을 바닥에 투영한 위치의 방. 투영이 안 되면(가구 위 등) 로봇이 있는 방."""
+        o = self._fresh_obs()
+        if o is None:
             return person_unavailable()
         pose = self.nav.pose()
+        room = None
+        if o.get('detected'):
+            gr = self._ground(o, pose)
+            if gr and gr[2]:
+                room = self.rooms.room_of(*gr[2])
+            if room is None and pose:
+                room = self.rooms.room_of(pose[0], pose[1])
         return {'detected': o.get('detected'),
                 'confidence': o.get('confidence'),
-                'room': (self.rooms.room_of(pose[0], pose[1]) if pose else None) if o.get('detected') else None,
+                'room': room,
                 'posture': o.get('posture', 'unknown'),
                 'activity': o.get('activity', 'unknown'),
                 'observation_quality': o.get('observation_quality', 'unavailable'),
@@ -150,11 +289,244 @@ class RobotNode(Node):
             self.get_logger().error('NAV2 액션 서버 없음 → mode=error, 순찰 중단')
             self.patrol.stop()
             self.mode = 'error'
+        if time.monotonic() < self._zero_until and self.nav.state != 'moving':
+            self.cmd_pub.publish(Twist())
         if self.mode == 'patrol':
-            self.patrol.tick()
+            if self.sub == 'patrolling':
+                self.patrol.tick()
+            if self.path_b:
+                self._path_b()
+        elif self.mode == 'emergency':
+            self._emergency_tick()
         for seq, code, data in self.sender.poll():
             if code == 200 and data is not None:
                 self.cmds.on_response(data)
+
+    # ------------------------------------------------------------------ 경로 B: 순찰 중 발견
+    def _is_ignored(self, pos, now):
+        self.ignored = [(x, y, u) for x, y, u in self.ignored if u > now]
+        if pos is None:
+            return False
+        return any(math.hypot(pos[0] - x, pos[1] - y) <= self.ignore_radius for x, y, _ in self.ignored)
+
+    def _ignore(self, pos, sec):
+        if pos is not None:
+            self.ignored.append((pos[0], pos[1], time.monotonic() + sec))
+
+    def _path_b(self):
+        now = time.monotonic()
+        o = self._fresh_obs()
+        pose = self.nav.pose()
+        if self.sub == 'patrolling':
+            if o is None:
+                return
+            gr = self._ground(o, pose)
+            if gr is not None and self._is_ignored(gr[2], now):
+                return
+            f = Finding(self.pcfg)
+            f.update(o, now, gr)
+            if f.position is not None and pose is not None:
+                f.distance = math.hypot(f.position[0] - pose[0], f.position[1] - pose[1])
+            d = decide(f.summary(now), self.pcfg)
+            if d.skill == 'approach':
+                ax, ay, yaw = point_toward(f.position, pose[:2], self.observe_dist)
+                if self._spot_ok(ax, ay):
+                    self.patrol.stop()
+                    self.finding = f
+                    f.approached = True
+                    f.phase = 'approaching'
+                    self._repo_goals = [(ax, ay, yaw)]
+                    self.sub = 'repositioning'
+                    self.get_logger().info(
+                        f'[경로 B] {d.reason}: {o.get("frame_posture")} conf={o.get("frame_conf")} 거리 '
+                        f'{f.distance:.2f}m 위치={self._fmt(f.position)} → 다가가서 관찰 ({ax:.2f}, {ay:.2f})')
+                    self._next_reposition_goal(f, now)
+                    return
+                d = type(d)('stop_and_observe', d.reason)       # 접근점이 벽·구역에 걸리면 이 자리에서
+            if d.skill == 'stop_and_observe':
+                self.patrol.stop()
+                self._hold_still()
+                self.finding = f
+                f.start_observing(now)
+                self._note_view(f)
+                self.sub = 'observing'
+                pos = f.position
+                self.get_logger().info(f'[경로 B] {d.reason}: {o.get("frame_posture")} conf={o.get("frame_conf")} '
+                                       f'surface={f.surface} 위치={self._fmt(pos)} → 정지·관찰')
+            return
+        f = self.finding
+        if self.sub == 'repositioning':
+            if self.nav.state == ARRIVED:
+                if f.phase == 'approaching':
+                    self.get_logger().info('[경로 B] 접근 도착 → 관찰')
+                else:
+                    f.repositions += 1
+                    self.get_logger().info(f'[경로 B] 다시 보기 지점 도착 ({f.repositions}회째) → 관찰')
+                self._hold_still()
+                f.start_observing(now)
+                self._note_view(f)
+                self.sub = 'observing'
+            elif self.nav.state == NAV_FAILED or self.nav.state == 'idle':
+                self._next_reposition_goal(f, now)
+            return
+        # observing
+        self._face_person(f, pose)
+        if self.robot_moving:
+            f.restart_settle(now)          # 아직 미끄러지듯 돌고 있음 → 정지 확인될 때까지 판단 보류
+            v, w = self._odom_twist
+            self.get_logger().info(f'[경로 B] 관찰 중 로봇 움직임 v={v:.3f} w={w:.3f} nav={self.nav.state} → 대기 다시',
+                                   throttle_duration_sec=1.0)
+        f.update(o or {}, now, self._ground(o, pose) if o else None)
+        d = decide(f.summary(now), self.pcfg)
+        if (d.skill, d.reason) != self._last_decision:
+            self._last_decision = (d.skill, d.reason)
+            self.get_logger().info(f'[정책] {d.skill} ({d.reason}) {self._summary_line(f.summary(now))}')
+        if d.skill == 'report_emergency':
+            s = f.summary(now)
+            self._start_emergency(
+                source='robot_camera', severity=d.severity, target=f.position,
+                evidence={'posture': 'lying', 'surface': s['surface'],
+                          'activity': 'stationary' if d.severity == 'emergency' else 'unknown',
+                          'voice_response': 'unknown'},
+                why=f'{d.reason} still={s["still_sec"]}s')
+        elif d.skill == 'dismiss':
+            # 처음 본 위치와 마지막 추정 위치 둘 다 (보는 각도마다 추정이 달라 한쪽만 등록하면 바로 다시 걸림)
+            self._ignore(f.position, self.ignore_sec)
+            if f.first_position is not None and f.first_position != f.position:
+                self._ignore(f.first_position, self.ignore_sec)
+            self.finding = None
+            self.sub = 'patrolling'
+            self.patrol.resume()
+        elif d.skill == 'reposition':
+            if f.position is None or pose is None:
+                self.get_logger().info('[경로 B] 사람 위치 추정 불가 → 다시 보기 생략, 순찰 재개')
+                self.finding, self.sub = None, 'patrolling'
+                self.patrol.resume()
+                return
+            # 사람 둘레 여러 각도·거리 후보 → 벽·누워도 되는 구역에서 떨어진 곳만 → 각도를 많이 바꾸는 순, 가까운 순
+            # (가구·장애물은 여기서 모름 → NAV2 가 실패하면 다음 후보)
+            # 이미 본 방향들과 45° 이상 다른 곳만 (12/12: 옆에서 본 뒤 다시 보기가 처음 정면 방향으로 되돌아감)
+            # → 본 방향들과 가장 많이 다른 순(90° 이상은 같게), 가까운 순
+            goals = []
+            seen = f.view_dirs or [math.atan2(pose[1] - f.position[1], pose[0] - f.position[0])]
+            for a in self.repo_angles:
+                for d in self.repo_dists:
+                    gl = side_views(f.position, pose[:2], d, angles=(a,))[0]
+                    th = math.atan2(gl[1] - f.position[1], gl[0] - f.position[0])
+                    diff = min(abs(math.atan2(math.sin(th - v), math.cos(th - v))) for v in seen)
+                    if diff >= math.radians(45) and self._spot_ok(gl[0], gl[1]):
+                        goals.append((-round(min(diff, math.pi / 2), 1), math.hypot(gl[0] - pose[0], gl[1] - pose[1]), gl))
+            goals.sort(key=lambda t: (t[0], t[1]))
+            self._repo_goals = [gl for _, _, gl in goals[:4]]
+            self.get_logger().info(f'[경로 B] 다시 보기 후보 {len(goals)}곳 (시도 최대 {len(self._repo_goals)})')
+            f.phase = 'repositioning'
+            self.sub = 'repositioning'
+            self._next_reposition_goal(f, now)
+
+    def _next_reposition_goal(self, f, now):
+        if not self._repo_goals:
+            # 갈 곳이 없으면 이 자리에서 관찰 (다시 보기였다면 한 번 본 것으로 쳐서 정책이 횟수를 보고 포기)
+            self.get_logger().info('[경로 B] 목표 지점에 갈 수 없음 → 이 자리에서 관찰')
+            if f.phase != 'approaching':
+                f.repositions += 1
+            f.start_observing(now)
+            self._note_view(f)
+            self.sub = 'observing'
+            return
+        x, y, yaw = self._repo_goals.pop(0)
+        self.get_logger().info(f'[경로 B] 다시 보기: ({x:.2f}, {y:.2f}) 에서 사람 {self._fmt(f.position)} 쪽 바라봄')
+        self.nav.go_to((x, y), yaw=yaw)
+
+    def _spot_ok(self, x, y):
+        m = self.wall_clearance
+        if any(self.rooms.room_of(x + dx, y + dy) is None for dx, dy in ((m, 0), (-m, 0), (0, m), (0, -m))):
+            return False
+        return self.rooms.in_lying_zone(x, y, margin=m) is None
+
+    @staticmethod
+    def _fmt(p):
+        return 'null' if p is None else f'({p[0]:.2f}, {p[1]:.2f})'
+
+    @staticmethod
+    def _summary_line(s):
+        return (f'posture={s["posture"]} lying={s["lying_confirmed"]} act={s["activity"]} surface={s["surface"]} '
+                f'zone={s["zone"]} still={s["still_sec"]}s not_lying={s["not_lying_sec"]}s repos={s["repositions"]}')
+
+    # ------------------------------------------------------------------ 응급
+    def _start_emergency(self, source, severity, target, evidence, why):
+        t0 = time.monotonic()
+        self.patrol.stop()
+        self.finding, self.sub = None, 'patrolling'
+        self.event_id = self.ids.new()
+        self.incident = Incident(self.event_id, source, self.robot_id, self.map_id, tz=self.tz_name)
+        self.mode = 'emergency'
+        pose = self.nav.pose()
+        body = self.incident.event(
+            'emergency_started', severity=severity, abnormal_type='fall_suspected', mode='emergency',
+            pose=pose, room=self.rooms.room_of(pose[0], pose[1]) if pose else None,
+            target=target, evidence=evidence, detail=None)
+        self.events.enqueue(body)             # 사진·영상 준비를 기다리지 않고 즉시
+        self._emerg_nav_reported = None
+        self._last_target = target
+        self.get_logger().warning(f'*** 응급 시작 {self.event_id} source={source} severity={severity} '
+                                  f'target={self._fmt(target)} ({why}) — 이벤트 대기열까지 '
+                                  f'{(time.monotonic() - t0) * 1000:.0f}ms')
+        return body
+
+    def _emergency_tick(self):
+        st = self.nav.state
+        if st in (ARRIVED, NAV_FAILED) and self._emerg_nav_reported != st:
+            self._emerg_nav_reported = st
+            # Step 6: arrived / nav_failed 이벤트, 사람 탐색, 사진
+            self.get_logger().info(f'[응급 {self.event_id}] 접근 이동 {st} {self.nav.error or ""}')
+
+    def _command_guard(self, command):
+        if self.mode == 'emergency' and command != 'end_emergency':
+            return 'busy_emergency'
+        return None
+
+    def _cmd_simulate_mmwave(self, resp):
+        """경로 A (데모 버튼): 순찰 중단 → emergency_started(source=simulation) → 좌표 접근점으로 출발."""
+        prm = resp.get('parameters') or {}
+        try:
+            tx, ty = float(prm['x']), float(prm['y'])
+        except (KeyError, TypeError, ValueError):
+            return FAILED, 'invalid_parameters'
+        if self.rooms.room_of(tx, ty) is None:
+            return FAILED, 'target_out_of_map'
+        if not self.nav._client.server_is_ready():
+            return FAILED, 'nav2_unavailable'
+        self._start_emergency(source='simulation', severity='suspected', target=(tx, ty), evidence=None,
+                              why=f'명령 {resp.get("command_id")}')
+        pose = self.nav.pose()
+        if pose is None:
+            self.nav.go_to((tx, ty))
+        else:
+            ax, ay, yaw = point_toward((tx, ty), pose[:2], self.approach_dist)
+            self.get_logger().info(f'[경로 A] 접근점 ({ax:.2f}, {ay:.2f}) 으로 출발 (좌표에서 {self.approach_dist}m)')
+            self.nav.go_to((ax, ay), yaw=yaw)
+        return COMPLETED, None
+
+    def _cmd_end_emergency(self, resp):
+        """응급 모드 종료 (Step 7 에서 스트림 정리·재전송 큐 확인 등 보강). 사고 해결과는 별개."""
+        if self.mode != 'emergency':
+            return FAILED, 'not_in_emergency'
+        if resp.get('event_id') and resp.get('event_id') != self.event_id:
+            return FAILED, 'event_mismatch'
+        pose = self.nav.pose()
+        start = self.incident
+        body = start.event('emergency_ended', severity='suspected' if start.source in ('simulation', 'mmwave')
+                           else 'emergency', abnormal_type='fall_suspected', mode='patrol', pose=pose,
+                           room=self.rooms.room_of(pose[0], pose[1]) if pose else None)
+        self.events.enqueue(body)
+        self.get_logger().warning(f'*** 응급 종료 {self.event_id} → 순찰 재개')
+        # 같은 사람(마네킹)을 바로 다시 신고하지 않게 목표 좌표 둘레를 한동안 무시
+        self._ignore(self._last_target, self.ignore_after_end_sec)
+        self.nav.cancel()
+        self.mode, self.event_id, self.incident = 'patrol', None, None
+        self.sub = 'patrolling'
+        self.patrol.resume()
+        return COMPLETED, None
 
     def _modules(self):
         cam = 'unknown'
@@ -187,6 +559,7 @@ class RobotNode(Node):
 
     def destroy_node(self):
         self.sender.close()
+        self.events.close()
         super().destroy_node()
 
 

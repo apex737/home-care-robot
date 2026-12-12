@@ -84,11 +84,13 @@ class CommandTracker:
     - 같은 command_id 는 한 번만 실행 (서버는 결과를 받을 때까지 같은 명령을 계속 실어 보냄)
     - expires_at 이 지난 명령은 무시
     - 결과 {command_id, status, error} 는 서버가 ack_command_id 로 확인해 줄 때까지 매 heartbeat 에 다시 보고
-    - handlers 에 없는 명령은 failed(unsupported_command). 응급 중 거절(busy_emergency)은 핸들러가 정한다
+    - guard(command) 가 오류 문자열을 돌려주면 실행하지 않고 failed(그 오류). 응급 중 거절(busy_emergency)에 사용
+    - handlers 에 없는 명령은 failed(unsupported_command)
     """
 
-    def __init__(self, handlers=None, tz='Asia/Seoul', logger=None, max_seen=200):
+    def __init__(self, handlers=None, tz='Asia/Seoul', logger=None, max_seen=200, guard=None):
         self.handlers = dict(handlers or {})
+        self.guard = guard
         self.tz = ZoneInfo(tz)
         self.log = logger or (lambda msg: None)
         self._seen = []          # 실행(또는 무시)한 command_id, 오래된 것부터
@@ -124,7 +126,10 @@ class CommandTracker:
             return None
 
         fn = self.handlers.get(command)
-        if fn is None:
+        blocked = self.guard(command) if self.guard else None
+        if blocked:
+            status, error = FAILED, blocked
+        elif fn is None:
             status, error = FAILED, 'unsupported_command'
         else:
             try:

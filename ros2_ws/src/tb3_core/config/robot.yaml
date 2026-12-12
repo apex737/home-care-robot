@@ -22,3 +22,35 @@ tb3_robot:
     camera_topic: /camera/camera_info      # 카메라 생존 확인용 (가벼운 토픽). 실물은 Pi 카메라 노드 토픽으로
     camera_msg_type: camera_info           # camera_info / compressed / raw
     camera_stale_sec: 3.0
+
+    # ---- Step 5: 응급 시작 (경로 A·B)
+    event_id_file: ~/.tb3/event_ids.json   # evt-YYYYMMDD-NNNN 날짜별 마지막 번호 (재시작해도 이어서 발급)
+    approach_dist: 0.7                     # 경로 A: 좌표에서 이만큼 떨어진 접근점으로 (Step 6 에서 빈 곳 고르기)
+    path_b_enabled: true
+    camera_height: 0.107                   # 바닥 투영용 카메라 위치 (base_footprint 기준 m). 시뮬 waffle 값, 실물은 12/21 실측
+    camera_x: 0.069
+    camera_y: -0.047
+    camera_hfov: 0.942                     # Pi 카메라 약 54°
+    zone_margin: 0.20                      # 누워도 되는 구역(home-01_rooms.yaml) 여유폭, 투영 오차 흡수
+    settle_sec: 2.5                        # 멈춘 뒤 판단 보류 (흔들린 프레임·activity 창 비우기)
+    observe_sec: 10.0                      # 바닥 누움 + 키포인트 불변 이만큼 → emergency_started
+    observe_timeout_sec: 30.0              # 한 자리 관찰 상한 → 다시 보기, 다 쓰면 바닥 누움 합계 10초 이상이면 suspected 신고
+    lost_sec: 3.0                          # 관찰 중 사람을 이만큼 못 보면 포기
+    not_lying_sec: 4.0                     # 누움이 아닌 자세가 이만큼 이어지면 다른 각도로 다시 보기
+    max_repositions: 2
+    reposition_dists: [0.8, 0.55]          # 다시 보기 지점: 사람에서 이 거리들 (아레나가 좁아 두 가지)
+    reposition_angles_deg: [90.0, -90.0, 60.0, -60.0, 120.0, -120.0]   # 지금 보는 방향에서 돌릴 각도 (90° 우선)
+    wall_clearance: 0.25                   # 다시 보기 지점은 방 경계에서 이만큼 안쪽
+    ignore_radius: 0.6                     # 응급 아님으로 판단한 자리 둘레
+    ignore_sec: 60.0                       #   … 를 이 시간 동안 다시 보지 않음
+    ignore_after_end_sec: 300.0            # end_emergency 후 그 자리 무시 시간 (마네킹 재신고 방지)
+    odom_topic: /odom                      # 관찰 시 '정말 멈췄는지' 확인 (이동 취소 후에도 2초 넘게 조금씩 돎)
+    cmd_vel_topic: /cmd_vel                # 관찰 시작 때 0 속도를 1초 보냄
+    still_lin: 0.01
+    still_ang: 0.1              # 시뮬은 정지 명령 뒤에도 0.02~0.05rad/s 로 미끄러짐 → 비전이 회전 보정, 여기선 확실한 회전만
+    face_deadband: 0.08         # 관찰 중 사람 방향 유지 (rad). 시뮬 로봇이 정지 후에도 돌아 사람이 화면 밖으로 밀려나던 문제
+    face_gain: 1.0
+    face_max_w: 0.06            # still_ang 아래 (보정 회전이 관찰을 끊지 않게). 0.3 이면 AMCL 방향 튐에 크게 반응해 대기 반복
+    moved_min_sec: 1.0                     # activity=moving 이 이만큼 이어져야 '움직임' → 응급 아님
+    approach_if_farther: 1.0               # 사람까지 이보다 멀면 다가가서 관찰 (멀면 작게 찍혀 키포인트 떨림이 커짐)
+    observe_dist: 0.7                      #   … 사람에서 이 거리까지

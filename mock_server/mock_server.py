@@ -8,17 +8,20 @@
 
 로봇 API
   POST /api/robot/heartbeat   필드 검사, boot_id 별 seq 누락·역전 집계, 응답으로 명령 전달·ACK
-  POST /api/robot/events      (Step 5~) 로그 후 200
+  POST /api/robot/events      필드 검사(400), 같은 message_id 재전송은 같은 성공 응답, 다른 내용이면 409
   POST /api/robot/captures    (Step 6~) 로그 후 200
 시험용 API (curl 로 사용)
   POST /mock/command   {"command":"simulate_mmwave","parameters":{"x":1.2,"y":0.3},"ttl":60}
                        → 다음 heartbeat 응답에 실음. 결과(command_result)를 받을 때까지 계속 실고, 받으면 ack_command_id
+                       {"command":"end_emergency","event_id":"current"} → 진행 중인 사고 event_id 로 채움
+  GET  /mock/events    받은 이벤트 목록 (+ 명령 전달 → emergency_started 수신까지 걸린 시간)
   GET  /mock/status    수신 통계 (seq 누락, 주기, 마지막 heartbeat, 명령 상태)
 
 서버 판정 흉내: 마지막 수신 후 10초 '연결 확인 중', 30초 '응답 없음' 을 상태 변화 때 한 번씩 출력.
 """
 import argparse
 import json
+import re
 import threading
 import time
 from datetime import datetime, timedelta
@@ -48,6 +51,9 @@ class State:
         self.last_hb = None
         self.events = 0
         self.captures = 0
+        self.event_log = []      # 받은 이벤트 (중복 제외)
+        self.by_mid = {}         # message_id → body (409 판정)
+        self.current_event = None
 
 
 S = State()
@@ -74,6 +80,65 @@ def validate_hb(b):
     if (b.get('pose') is None) != (b.get('room') is None) and b.get('pose') is None:
         errs.append('pose 가 null 인데 room 이 있음')
     return errs
+
+
+EV_FIELDS = ['event_id', 'message_id', 'robot_id', 'ts', 'type', 'source', 'severity', 'abnormal_type', 'mode',
+             'map_id', 'pose', 'room', 'target', 'evidence', 'detail']
+EV_TYPES = {'emergency_started', 'arrived', 'nav_failed', 'person_found', 'person_not_found',
+            'assessment_updated', 'capture_done', 'emergency_ended'}
+EV_ENUMS = {'source': {'robot_camera', 'mmwave', 'watch', 'manual', 'simulation'},
+            'severity': {'suspected', 'emergency', 'unknown'},
+            'abnormal_type': {'fall_suspected', 'abnormal_posture', 'unresponsive', 'help_requested', 'unknown'}}
+
+
+def validate_event(b):
+    errs = [f'필드 없음: {k}' for k in EV_FIELDS if k not in b]
+    if b.get('type') not in EV_TYPES:
+        errs.append(f'type={b.get("type")}')
+    for k, ok in EV_ENUMS.items():
+        if b.get(k) not in ok:
+            errs.append(f'{k}={b.get(k)}')
+    if not re.match(r'^evt-\d{8}-\d{4}$', str(b.get('event_id'))):
+        errs.append(f'event_id 형식: {b.get("event_id")}')
+    if not re.match(r'^' + re.escape(str(b.get('event_id'))) + r'-\d{2}$', str(b.get('message_id'))):
+        errs.append(f'message_id 형식: {b.get("message_id")}')
+    if b.get('type') == 'emergency_started' and b.get('evidence') is None \
+            and b.get('source') not in ('mmwave', 'simulation'):
+        errs.append('emergency_started(robot_camera) 는 evidence 필수')
+    return errs
+
+
+def handle_event(b):
+    """→ (code, resp). 같은 message_id·같은 내용은 같은 성공 응답, 다른 내용은 409."""
+    t = time.monotonic()
+    with S.lock:
+        mid = b['message_id']
+        old = S.by_mid.get(mid)
+        if old is not None:
+            if old == b:
+                return 200, {'ok': True, 'message_id': mid, 'duplicate': True}
+            return 409, {'error': 'same message_id, different content'}
+        S.by_mid[mid] = b
+        S.events += 1
+        rec = {'rx': now().isoformat(timespec='milliseconds'), 'body': b}
+        if b['type'] == 'emergency_started':
+            S.current_event = b['event_id']
+        if b['type'] == 'emergency_started' and b['source'] in ('simulation', 'mmwave'):
+            # simulate_mmwave 를 heartbeat 응답에 실어 보낸 뒤 이 이벤트가 오기까지 (경로 A 2초 기준)
+            # (거절된 명령 busy_emergency 은 제외)
+            for c in S.commands:
+                if c['command'] == 'simulate_mmwave' and c.get('sent_mono') and 'start_latency' not in c \
+                        and c.get('error') is None:
+                    c['start_latency'] = round(t - c['sent_mono'], 3)
+                    rec['latency_from_command_sec'] = c['start_latency']
+        elif b['type'] == 'emergency_ended' and S.current_event == b['event_id']:
+            S.current_event = None
+        S.event_log.append(rec)
+    ev = b.get('evidence') or {}
+    log(f'EVENT {b["type"]} {mid} source={b["source"]} severity={b["severity"]} room={b["room"]} '
+        f'target={b["target"]} evidence={ev.get("posture")}/{ev.get("surface")}/{ev.get("activity")}'
+        + (f' (명령→수신 {rec["latency_from_command_sec"]}s)' if 'latency_from_command_sec' in rec else ''))
+    return 200, {'ok': True, 'message_id': mid}
 
 
 def handle_heartbeat(b):
@@ -124,6 +189,8 @@ def handle_heartbeat(b):
                     c['state'] = 'expired'
                     log(f'명령 만료 {c["command_id"]}')
                     continue
+                if c['state'] == 'pending':
+                    c['sent_mono'] = time.monotonic()
                 c['state'] = 'sent'
                 resp.update({k: c[k] for k in ('command_id', 'command', 'event_id', 'expires_at', 'parameters')})
                 break
@@ -145,8 +212,9 @@ def add_command(req):
     with S.lock:
         S.cmd_seq += 1
         ttl = float(req.get('ttl', 60))
+        eid = S.current_event if req.get('event_id') == 'current' else req.get('event_id')
         c = {'command_id': f'cmd-{S.cmd_seq:03d}', 'command': req['command'],
-             'event_id': req.get('event_id'), 'parameters': req.get('parameters', {}),
+             'event_id': eid, 'parameters': req.get('parameters', {}),
              'expires_at': (now() + timedelta(seconds=ttl)).isoformat(timespec='seconds'),
              'state': 'pending', 'error': None}
         S.commands.append(c)
@@ -166,7 +234,7 @@ def status():
                 'p99': round(iv[min(len(iv) - 1, int(len(iv) * 0.99))], 3), 'max': round(iv[-1], 3)},
             'last_heartbeat': S.last_hb,
             'commands': S.commands,
-            'events': S.events, 'captures': S.captures,
+            'events': S.events, 'captures': S.captures, 'current_event': S.current_event,
         }
 
 
@@ -196,6 +264,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/mock/status':
             return self._send(200, status())
+        if self.path == '/mock/events':
+            with S.lock:
+                return self._send(200, list(S.event_log))
         self._send(404, {'error': 'not found'})
 
     def do_POST(self):
@@ -222,14 +293,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {'error': errs})
             return self._send(200, handle_heartbeat(b))
         if self.path == '/api/robot/events':
-            with S.lock:
-                S.events += 1
             try:
                 b = json.loads(raw)
-                log(f'EVENT {b.get("type")} {b.get("event_id")} {b.get("message_id")}')
-                return self._send(200, {'ok': True, 'message_id': b.get('message_id')})
             except ValueError:
                 return self._send(400, {'error': 'invalid json'})
+            errs = validate_event(b)
+            if errs:
+                log(f'400 event: {errs}')
+                return self._send(400, {'error': errs})
+            code, resp = handle_event(b)
+            if ARGS.log:
+                with open(ARGS.log, 'a') as f:
+                    f.write(json.dumps({'rx': now().isoformat(timespec='milliseconds'), 'event': b}) + '\n')
+            return self._send(code, resp)
         if self.path == '/api/robot/captures':
             with S.lock:
                 S.captures += 1

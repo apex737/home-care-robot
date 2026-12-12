@@ -49,6 +49,7 @@ ros2 launch tb3_home view_map.launch.py
 |---|---|---|
 | 12/11 | `tb3_home` 패키지 생성(월드 생성기, sim/slam/explore/view_map launch, slam_toolbox 설정, 자동 순회 노드, 맵 주석 도구). home_01 월드에서 slam_toolbox + NAV2 자동 순회로 맵 작성·저장, map_server+RViz2 재로딩 확인 | ① gzserver가 `model://ground_plane`·`sun` 때문에 온라인 모델 DB를 조회하다 멈춤 → 월드에 바닥·조명 직접 정의 + `GAZEBO_MODEL_DATABASE_URI=''`. ② map_saver 기본 `free_thresh 0.25`로 저장하면 다시 불러올 때 미지(205)가 빈칸으로 읽힘 → `0.196`(TurtleBot3 공식 맵과 동일). ③ RViz2 GLSL 링크 오류 로그는 WSLg에서 뜨지만 표시는 정상 |
 | 12/12 | **데모 아레나 기준으로 월드·맵 재작성**: 강의장 구석 2m×3m(실측 전 보수적 추정), 침실+거실 2방, 벽 높이 0.35m(가방·상자 30~40cm). 칸막이 문 0.8m. 침대·소파·탁자는 280mm 마네킹이 누울 크기. NAV2 설정을 `config/nav2_params.yaml`로 복사해 inflation 0.55/1.0→0.35, local costmap 3→2m. 경유점을 `config/explore_waypoints.yaml`로 분리. slam minimum_travel 0.3→0.2. 자동 순회 11/11 성공(188초), 재로딩 검증 | ① 기본 inflation(0.55/1.0m)이면 0.8m 문과 1.2m 폭 침실 전체가 고비용 구역이 됨 → 0.35(로봇 반지름 0.22+여유). ② `setup.py`가 `maps/*`를 모두 설치하다 지워진 `.data` 때문에 빌드 실패 → yaml/pgm/png만 설치. ③ 라이다 높이 0.132m(URDF) → 벽·가구는 0.15m 이상이어야 맵에 찍힘 |
+| 12/12 | **아레나 단순화**: 소파·탁자 제거(데모 역할 없음·작은 방에서 여유 구역이 순찰·다시 보기 지점을 잠식), 침대를 침실 오른쪽 위 모서리에 틈 없이 붙임(`gen_world.py` 가 벽 안쪽 면 기준으로 계산). 월드 재생성 → 자동 순회 11/11 성공(212초) → 맵 재저장, `home-01_rooms.yaml` 침대 구역 갱신·소파 구역 삭제 | 실물 아레나도 침대 역할 상자 하나만 둔다 |
 
 ## 결과 보고
 

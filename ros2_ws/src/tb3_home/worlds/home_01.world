@@ -81,27 +81,11 @@
         </visual>
       </link>
       <link name="bed">
-        <pose>1.750 0.600 0.075 0 0 0</pose>
+        <pose>1.775 0.700 0.075 0 0 0</pose>
         <collision name="col"><geometry><box><size>0.300 0.450 0.150</size></box></geometry></collision>
         <visual name="vis">
           <geometry><box><size>0.300 0.450 0.150</size></box></geometry>
           <material><ambient>0.85 0.85 0.95 1</ambient><diffuse>0.85 0.85 0.95 1</diffuse></material>
-        </visual>
-      </link>
-      <link name="sofa">
-        <pose>-0.700 0.780 0.090 0 0 0</pose>
-        <collision name="col"><geometry><box><size>0.450 0.250 0.180</size></box></geometry></collision>
-        <visual name="vis">
-          <geometry><box><size>0.450 0.250 0.180</size></box></geometry>
-          <material><ambient>0.45 0.30 0.20 1</ambient><diffuse>0.45 0.30 0.20 1</diffuse></material>
-        </visual>
-      </link>
-      <link name="table">
-        <pose>-0.700 -0.700 0.150 0 0 0</pose>
-        <collision name="col"><geometry><box><size>0.250 0.250 0.300</size></box></geometry></collision>
-        <visual name="vis">
-          <geometry><box><size>0.250 0.250 0.300</size></box></geometry>
-          <material><ambient>0.55 0.40 0.25 1</ambient><diffuse>0.55 0.40 0.25 1</diffuse></material>
         </visual>
       </link>
     </model>

@@ -1,0 +1,166 @@
+[
+ {
+  "rx": "2026-12-12T22:05:06.372+09:00",
+  "body": {
+   "event_id": "evt-20261212-0001",
+   "message_id": "evt-20261212-0001-01",
+   "robot_id": "tb3-01",
+   "ts": "2026-12-12T22:05:06.367+09:00",
+   "type": "emergency_started",
+   "source": "simulation",
+   "severity": "suspected",
+   "abnormal_type": "fall_suspected",
+   "mode": "emergency",
+   "map_id": "home-01",
+   "pose": {
+    "x": 0.015,
+    "y": -0.007,
+    "yaw": -1.339
+   },
+   "room": "living",
+   "target": {
+    "x": 1.5,
+    "y": 0.0
+   },
+   "evidence": null,
+   "detail": null
+  },
+  "latency_from_command_sec": 0.355
+ },
+ {
+  "rx": "2026-12-12T22:05:25.136+09:00",
+  "body": {
+   "event_id": "evt-20261212-0001",
+   "message_id": "evt-20261212-0001-02",
+   "robot_id": "tb3-01",
+   "ts": "2026-12-12T22:05:25.133+09:00",
+   "type": "emergency_ended",
+   "source": "simulation",
+   "severity": "suspected",
+   "abnormal_type": "fall_suspected",
+   "mode": "patrol",
+   "map_id": "home-01",
+   "pose": {
+    "x": 0.765,
+    "y": -0.039,
+    "yaw": 0.328
+   },
+   "room": "living",
+   "target": null,
+   "evidence": null,
+   "detail": null
+  }
+ },
+ {
+  "rx": "2026-12-12T22:09:09.351+09:00",
+  "body": {
+   "event_id": "evt-20261212-0002",
+   "message_id": "evt-20261212-0002-01",
+   "robot_id": "tb3-01",
+   "ts": "2026-12-12T22:09:09.349+09:00",
+   "type": "emergency_started",
+   "source": "robot_camera",
+   "severity": "emergency",
+   "abnormal_type": "fall_suspected",
+   "mode": "emergency",
+   "map_id": "home-01",
+   "pose": {
+    "x": -0.653,
+    "y": -0.52,
+    "yaw": 1.631
+   },
+   "room": "living",
+   "target": {
+    "x": -0.646,
+    "y": 0.024
+   },
+   "evidence": {
+    "posture": "lying",
+    "surface": "floor",
+    "activity": "stationary",
+    "voice_response": "unknown"
+   },
+   "detail": null
+  }
+ },
+ {
+  "rx": "2026-12-12T22:09:10.114+09:00",
+  "body": {
+   "event_id": "evt-20261212-0002",
+   "message_id": "evt-20261212-0002-02",
+   "robot_id": "tb3-01",
+   "ts": "2026-12-12T22:09:10.110+09:00",
+   "type": "emergency_ended",
+   "source": "robot_camera",
+   "severity": "emergency",
+   "abnormal_type": "fall_suspected",
+   "mode": "patrol",
+   "map_id": "home-01",
+   "pose": {
+    "x": -0.653,
+    "y": -0.52,
+    "yaw": 1.643
+   },
+   "room": "living",
+   "target": null,
+   "evidence": null,
+   "detail": null
+  }
+ },
+ {
+  "rx": "2026-12-12T22:09:42.322+09:00",
+  "body": {
+   "event_id": "evt-20261212-0003",
+   "message_id": "evt-20261212-0003-01",
+   "robot_id": "tb3-01",
+   "ts": "2026-12-12T22:09:42.320+09:00",
+   "type": "emergency_started",
+   "source": "robot_camera",
+   "severity": "emergency",
+   "abnormal_type": "fall_suspected",
+   "mode": "emergency",
+   "map_id": "home-01",
+   "pose": {
+    "x": 1.064,
+    "y": -0.15,
+    "yaw": -0.557
+   },
+   "room": "bedroom",
+   "target": {
+    "x": 1.775,
+    "y": -0.518
+   },
+   "evidence": {
+    "posture": "lying",
+    "surface": "floor",
+    "activity": "stationary",
+    "voice_response": "unknown"
+   },
+   "detail": null
+  }
+ },
+ {
+  "rx": "2026-12-12T22:09:44.136+09:00",
+  "body": {
+   "event_id": "evt-20261212-0003",
+   "message_id": "evt-20261212-0003-02",
+   "robot_id": "tb3-01",
+   "ts": "2026-12-12T22:09:44.127+09:00",
+   "type": "emergency_ended",
+   "source": "robot_camera",
+   "severity": "emergency",
+   "abnormal_type": "fall_suspected",
+   "mode": "patrol",
+   "map_id": "home-01",
+   "pose": {
+    "x": 1.064,
+    "y": -0.15,
+    "yaw": -0.593
+   },
+   "room": "bedroom",
+   "target": null,
+   "evidence": null,
+   "detail": null
+  }
+ }
+]

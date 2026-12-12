@@ -6,24 +6,24 @@
 - 경로 B: 순찰 중 "누워도 되는 구역" 밖에서 누운 사람 발견 → 정지 → 10초 관찰 → 움직임 없으면 응급
 
 ## 완료 기준
-- [ ] 경로 A: `simulate_mmwave` 수신 후 `emergency_started` 전송까지 2초 이내, 좌표 쪽으로 출발
-- [ ] 경로 B: 구역 밖 누움 + 10초 정지 시 `emergency_started` (source=robot_camera)
-- [ ] 경로 B: 침대·소파 구역 안의 누움, 10초 안에 움직인 경우는 응급 아님
-- [ ] 두 경로 모두 `mode` 가 emergency 로 바뀌고 heartbeat에 `event_id` 가 실림
-- [ ] 응급 중 다른 명령은 `command_result` failed(`busy_emergency`)
+- [x] 경로 A: `simulate_mmwave` 수신 후 `emergency_started` 전송까지 2초 이내, 좌표 쪽으로 출발 → 0.40~0.52초(서버가 명령을 실어 보낸 뒤 이벤트 수신까지, 5회), 접근점 도착 오차 0.73m(목표 0.7m)
+- [x] 경로 B: 구역 밖 누움 + 10초 정지 시 `emergency_started` (source=robot_camera) → evidence {lying, floor, stationary, unknown}, 사람 위치 추정 오차 0.07~0.10m
+- [x] 경로 B: 침대·소파 구역 안의 누움, 10초 안에 움직인 경우는 응급 아님 → 침대 위 70초 신고 없음, 관찰 중 흔들기 → dismiss(moved_within_observation)
+- [x] 두 경로 모두 `mode` 가 emergency 로 바뀌고 heartbeat에 `event_id` 가 실림
+- [x] 응급 중 다른 명령은 `command_result` failed(`busy_emergency`)
 
 ## 환경
 - 시뮬레이션 + Mock 서버, 경로 B는 Gazebo 카메라 또는 웹캠 입력
 
 ## 할 일
-- [ ] 상태기계: patrol → (A/B 트리거) → emergency
-- [ ] heartbeat 응답에서 `command_id`, `command`, `expires_at`, `parameters` 파싱, 같은 `command_id` 중복 실행 금지, 만료 명령 무시
-- [ ] 경로 A: `simulate_mmwave` → 순찰 `go_to` 취소 → `event_id` 발급 → `emergency_started` (source=simulation, severity=suspected, target={x, y}, evidence=null) → 좌표로 이동
-- [ ] 설정 파일에 "누워도 되는 구역"(침대·소파) 다각형 정의
-- [ ] 경로 B: posture=lying 확정 + 사람 위치가 구역 밖 → 로봇 정지 → 10초 관찰 → 키포인트 거의 불변이면 `emergency_started` (source=robot_camera, severity=emergency, target=null 허용, evidence 필수)
-- [ ] `event_id` 형식 `evt-YYYYMMDD-NNNN`, `message_id` = `{event_id}-01` 부터
-- [ ] Mock 서버에 데모 버튼 대용 엔드포인트(다음 heartbeat 응답에 simulate_mmwave 싣기)
-- [ ] 이벤트 전송은 사진·영상 준비를 기다리지 않고 즉시
+- [x] 상태기계: patrol → (A/B 트리거) → emergency (`robot_node.py`, 판단은 `policy.py` 의 decide → 고정 스킬 7개)
+- [x] heartbeat 응답에서 `command_id`, `command`, `expires_at`, `parameters` 파싱, 같은 `command_id` 중복 실행 금지, 만료 명령 무시 (Step 3 `CommandTracker` + `guard`)
+- [x] 경로 A: `simulate_mmwave` → 순찰 `go_to` 취소 → `event_id` 발급 → `emergency_started` (source=simulation, severity=suspected, target={x, y}, evidence=null) → 좌표로 이동 (좌표에서 0.7m 접근점, 빈 곳 고르기는 Step 6)
+- [x] 설정 파일에 "누워도 되는 구역"(침대·소파) 다각형 정의 (`home-01_rooms.yaml` lying_allowed_zones, 여유폭 `zone_margin` 0.2m)
+- [x] 경로 B: posture=lying 확정 + 사람 위치가 구역 밖 → 로봇 정지 → 10초 관찰 → 키포인트 거의 불변이면 `emergency_started` (source=robot_camera, severity=emergency, target=추정 위치, evidence 필수)
+- [x] `event_id` 형식 `evt-YYYYMMDD-NNNN`, `message_id` = `{event_id}-01` 부터 (날짜별 번호를 `~/.tb3/event_ids.json` 에 남겨 재시작해도 이어서)
+- [x] Mock 서버에 데모 버튼 대용 엔드포인트(다음 heartbeat 응답에 simulate_mmwave 싣기) — `/mock/command`, 이벤트 필드 검사·409·`/mock/events`·명령→이벤트 지연 측정 추가
+- [x] 이벤트 전송은 사진·영상 준비를 기다리지 않고 즉시 (`events.py` EventSender 스레드, 메모리 큐·순서 보장·재시도. SQLite 큐는 Step 7)
 
 ## 참고: events 필드
 `event_id`, `message_id`, `robot_id`, `ts`, `type`, `source`(robot_camera / mmwave / watch / manual / simulation), `severity`(suspected / emergency / unknown), `abnormal_type`(fall_suspected / abnormal_posture / unresponsive / help_requested / unknown), `mode`, `map_id`, `pose`, `room`, `target`, `evidence {posture, surface, activity, voice_response}`, `detail`
@@ -32,13 +32,36 @@
 
 | 날짜 | 한 일 | 막힌 점 / 메모 |
 |---|---|---|
-|  |  |  |
+| 12/12 | **구현**: `policy.py`(판단 정책: 관찰 요약 JSON → 고정 스킬 continue_patrol/stop_and_observe/approach/keep_observing/reposition/report_emergency/dismiss, `Finding` 관찰 누적), `events.py`(event_id 발급·이벤트 JSON·전송 스레드), `geometry.py`(사람 박스 아래점 바닥 투영·접근점·다시 보기 지점), `robot_node` 상태기계·`simulate_mmwave`/`end_emergency` 핸들러·`busy_emergency` guard, Mock 서버 이벤트 검사. `spawn_figure` 에 z(가구 위) 인자. 단위 테스트 tb3_core 37개·tb3_vision 30개 | 설계: 깊이가 없어 사람 위치는 박스 아래점을 바닥에 투영(카메라 높이 0.107m). 박스 아래점이 수평선 위면 가구 위(surface=furniture) — 로봇 카메라가 침대(0.15m)보다 낮아서 가능 |
+| 12/12 | **Gazebo 통합 시험 디버깅**: ① 정지 마네킹이 `moving` → 이웃 프레임 비교가 키포인트 떨림(2~10px)을 움직임으로 셈 → 창 앞·뒤 절반 중앙 위치 비교, 기준 0.05, 작은 박스는 대각선 최소 200px. ② 이동 취소 뒤에도 로봇이 4~10초 천천히 회전(w 0.06rad/s) → 오도메트리로 정지 확인 후 대기 2.5초, 0 속도 1초 송신. ③ 1m 넘게 멀면 사람이 작아 판정 불안 → `approach` 스킬(0.7m 까지 다가가 관찰). ④ 정면 누움은 멈춘 자리에서 미발견 → '놓침'도 다시 보기 대상(능동 인지), 다시 보기 지점은 여러 각도·거리 후보 중 벽·구역에서 떨어진 곳. ⑤ 관찰 중 엉뚱한 박스가 사람 위치를 덮어씀 → 확정 검출·0.5m 이내만 반영. ⑥ 움직임은 자세와 무관하게 1초 이상일 때만 | 시뮬 결과가 실행마다 흔들림(좁은 아레나에서 다시 보기 지점 도달·검출 각도). 마지막 2회는 5장면 통과(직전 1회는 B2·B3·B4 실패 후 ⑤ 수정) |
+| 12/12 | **시연 중 발견 3건 수정 + 아레나 단순화**: ① 정지 마네킹 `moving` 오판 재발 → `/cmd_vel` 0 뒤에도 로봇이 실제로 0.02~0.07rad/s 회전(Gazebo, odom·TF 확인) → 비전이 오도메트리 yaw 로 키포인트를 되돌려 움직임 계산(`posture.py` 회전 보정, `activity_score` 출력), `still_ang` 0.02→0.1. 그래도 사람이 화면 밖으로 밀려나 놓침 → 관찰 중 사람 쪽 방향 유지(`_face_person`, 최대 0.06rad/s). ② 관찰이 끝나지 않음(누움인데 activity unknown 40초) → 한 자리 상한 `observe_timeout_sec` 30 → 다시 보기 → 다 쓰면 바닥 누움 합계 10초 이상이면 `severity=suspected` 신고, 아니면 dismiss. ③ dismiss 직후 같은 사람을 다시 잡음 → 무시 목록에 처음·마지막 위치 둘 다, 위치 추정은 영상 시각의 로봇 위치(`go_to.pose_at`, `image_stamp`). 다시 보기는 이미 본 방향과 45° 이상 다른 곳만. 아레나: 소파·탁자 제거, 침대를 모서리에 붙임 → 맵 재작성(B1 은 침대 위). 단위 테스트 tb3_core 41·tb3_vision 32 | 5장면 통과, B4 224→106초, B2 41→28초. 시뮬 로봇이 한 번 바퀴 고착(명령 받는데 바퀴 속도 0) → 재시작으로 해소 |
 
 ## 결과 보고
 
-- 완료일:
-- 완료 기준 충족 여부:
-- 결과물 (코드 경로, 영상·스크린샷, 로그):
-- 측정값:
-- 남은 문제 / 다음 스텝에 넘길 것:
+- 완료일: 12/12
+- 완료 기준 충족 여부: 5개 모두 충족 (Gazebo + Mock 서버 + 비전 노드 통합 시험)
+- 결과물
+  - 코드: `tb3_core/tb3_core/{policy,events,geometry}.py`, `robot_node.py`(상태기계), `config/robot.yaml`(Step 5 값), `test/test_step5.py`
+  - 비전 보완: `tb3_vision/posture.py` 움직임 판정(절반 중앙값), `vision_node.py` frame_box 출력
+  - Mock: `mock_server/mock_server.py` (이벤트 검사, 409, `/mock/events`, `end_emergency` 의 `event_id: "current"`)
+  - 시험: `tools/sim/step5_sim_run.sh` + `step5_sim_test.py` (WSL: `bash tools/sim/step5_sim_run.sh`, 결과 `~/tb3_sim_out`)
+  - 기록: `step/data/step5_sim_result.txt`, `step/data/step5_events.json`
+- 시험 장면 (마지막 실행, 5/5 통과)
+
+  | 장면 | 결과 |
+  |---|---|
+  | A 경로 A `simulate_mmwave (1.5, 0.0)` | 명령→이벤트 0.36s, mode=emergency·event_id, 접근점 도착(좌표에서 0.74m), 응급 중 두 번째 명령 busy_emergency, end_emergency → patrol |
+  | B1 침대 위 누움(z 0.15) | 70초 신고 없음 (박스 아래점이 수평선 위 → furniture) |
+  | B3 바닥 누움 + 관찰 중 흔들기 | dismiss(moved_within_observation), 신고 없음 |
+  | B4 머리가 로봇 쪽 누움(정면) | 정면에선 자세 불명 → 옆 (−0.64, −0.59)로 다시 보기 → lying 확정·정지 → 10초 → 신고 (배치 후 106초, 수정 전 224초) |
+  | B2 바닥 옆으로 누움 | 1.18m → 다가가서 관찰 → 10초 → 신고 (배치 후 28초), 위치 오차 0.10m, 종료 후 40초 재신고 없음 |
+- 측정값: 경로 A 명령→`emergency_started` 0.36~0.52s(6회), 경로 B 사람 위치 추정 오차 0.07~0.10m(6회), 이벤트 대기열 투입 1ms(B)·200~380ms(A, 순찰 취소·접근 포함)
+- 남은 문제 / 다음 스텝에 넘길 것
+  - 시뮬 결과가 실행마다 흔들리던 원인(로봇 미끄럼 회전 → 움직임 오판·사람 놓침)은 회전 보정·방향 유지로 해결. 데모 전 리허설로 마네킹 위치·방향은 확인
+  - 시뮬 로봇이 정지 명령 뒤에도 0.05~0.3rad/s 로 돌고, 한 번은 바퀴가 명령을 받아도 안 도는 고착(Gazebo 물리 이상, 시뮬 재시작으로 해소). 실물에서 재현되는지 확인. 끼임 감지(명령 대비 무이동 → 후진 시도 → mode=error)는 미구현
+  - 경로 A 접근점은 좌표에서 로봇 쪽 0.7m 직선 위 한 점 → Step 6 에서 costmap 기준 빈 접근점·0.7m 둘레 선택, arrived/nav_failed 이벤트
+  - `camera_height`·화각은 시뮬 값 → 12/21 실물 실측해서 `robot.yaml` 갱신 (바닥 투영 정확도가 여기에 달림)
+  - 움직임 판정은 키포인트 중앙값이라 팔 하나 움직임은 못 잡음
+  - evidence.surface 값으로 floor / furniture / unknown 을 씀 → 서버·약품 담당과 값 목록 합의 필요
+  - end_emergency 기본 동작만 (영상 정리·재전송 큐는 Step 7)
 

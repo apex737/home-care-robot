@@ -9,6 +9,7 @@
 
   <exec_depend>rclpy</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <!-- torch(CUDA)·ultralytics·opencv-python 은 pip 사용자 설치 (step4.md 참고). XML 주석 안에는 하이픈 두 개를 쓸 수 없음 -->
 

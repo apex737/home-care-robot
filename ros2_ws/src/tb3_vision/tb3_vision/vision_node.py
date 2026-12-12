@@ -17,6 +17,7 @@
 추론이 느려도 밀린 영상이 쌓이지 않는다(항상 가장 최근 장면을 본다).
 """
 import json
+import math
 import os
 import time
 from datetime import datetime
@@ -27,6 +28,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+from nav_msgs.msg import Odometry
 from sensor_msgs.msg import CompressedImage, Image
 from std_msgs.msg import String
 
@@ -71,7 +73,10 @@ class VisionNode(Node):
         p('window_sec', 2.0)
         p('lying_ratio', 0.7)
         p('activity_sec', 1.5)
-        p('moving_thresh', 0.02)
+        p('moving_thresh', 0.05)
+        p('min_diag_px', 200.0)
+        p('odom_topic', '/odom')           # 카메라 회전 보정용 (움직임 판정). 비우면 보정 안 함 (웹캠·녹화 영상)
+        p('camera_hfov', 0.942)            # 카메라 수평 화각 rad (Pi 카메라·시뮬 54°)
         p('stale_sec', 2.0)
         p('timezone', 'Asia/Seoul')
         p('publish_annotated', True)       # /vision/annotated/compressed (rqt_image_view 로 보기)
@@ -91,6 +96,7 @@ class VisionNode(Node):
         self.tracker = PostureTracker(window_sec=g('window_sec'), lying_ratio=g('lying_ratio'),
                                       person_conf=g('person_conf'), cand_conf=g('cand_conf'),
                                       activity_sec=g('activity_sec'), moving_thresh=g('moving_thresh'),
+                                      min_diag_px=g('min_diag_px'), hfov=g('camera_hfov'),
                                       stale_sec=g('stale_sec'))
         self.pub = self.create_publisher(String, '/person_observation', 10)
         self.pub_vis = self.create_publisher(CompressedImage, '/vision/annotated/compressed', 2) \
@@ -100,6 +106,10 @@ class VisionNode(Node):
 
         self._latest = None
         self._latest_wall = None
+        self._yaw = None                   # 오도메트리 최신 방향
+        self._latest_yaw = None            # 최신 영상이 들어올 때의 방향
+        if g('odom_topic'):
+            self.create_subscription(Odometry, g('odom_topic'), self._on_odom, 10)
         self._last_done = None
         if g('compressed'):
             self.create_subscription(CompressedImage, g('image_topic'), self._on_image, qos_profile_sensor_data)
@@ -111,9 +121,14 @@ class VisionNode(Node):
         self.get_logger().info(f'입력 {g("image_topic")} ({"compressed" if g("compressed") else "raw"}), '
                                f'최대 {g("max_fps")}fps → /person_observation')
 
+    def _on_odom(self, msg):
+        q = msg.pose.pose.orientation
+        self._yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
     def _on_image(self, msg):
         self._latest = msg
         self._latest_wall = time.monotonic()
+        self._latest_yaw = self._yaw
 
     def _decode(self, msg):
         if isinstance(msg, CompressedImage):
@@ -124,6 +139,7 @@ class VisionNode(Node):
         msg, self._latest = self._latest, None
         if msg is None:
             return
+        cam_yaw = self._latest_yaw
         try:
             frame = self._decode(msg)
         except Exception as e:  # noqa: BLE001
@@ -131,11 +147,13 @@ class VisionNode(Node):
             return
         fr = self.det.infer(frame)
         now = time.monotonic()
-        self.tracker.update(fr, now)
+        self.tracker.update(fr, now, cam_yaw=cam_yaw)
         obs = self.tracker.observation(now, observed_at=datetime.now(self.tz).isoformat(timespec='milliseconds'))
         obs.update(infer_ms=round(fr.infer_ms, 1), frame_conf=round(fr.conf, 3), frame_posture=fr.frame_posture,
                    variant=fr.variant, torso_deg=None if fr.torso_deg is None else round(fr.torso_deg, 1),
-                   image_size=[fr.width, fr.height])
+                   image_size=[fr.width, fr.height], frame_box=fr.box,
+                   # 영상이 찍힌 시각(ROS 시간, 시뮬은 sim time) → robot_node 가 그 시각의 로봇 위치로 사람 위치를 계산
+                   image_stamp=msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9)
         self.pub.publish(String(data=json.dumps(obs)))
         self._last_done = now
 
