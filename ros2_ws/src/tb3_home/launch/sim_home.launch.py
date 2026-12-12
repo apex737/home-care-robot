@@ -13,12 +13,16 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, SetE
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
 
 
 def generate_launch_description():
     pkg_home = get_package_share_directory('tb3_home')
     pkg_gazebo_ros = get_package_share_directory('gazebo_ros')
-    tb3_launch = os.path.join(get_package_share_directory('turtlebot3_gazebo'), 'launch')
+    tb3_gazebo = get_package_share_directory('turtlebot3_gazebo')
+    tb3_launch = os.path.join(tb3_gazebo, 'launch')
+    model = os.environ.get('TURTLEBOT3_MODEL', 'waffle')
+    robot_sdf = os.path.join(tb3_gazebo, 'models', f'turtlebot3_{model}', 'model.sdf')
 
     world = os.path.join(pkg_home, 'worlds', 'home_01.world')
     gui = LaunchConfiguration('gui')
@@ -26,7 +30,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         # 실물과 같은 모델로 고정 (셸에서 깜빡해도 안전하게)
-        SetEnvironmentVariable('TURTLEBOT3_MODEL', os.environ.get('TURTLEBOT3_MODEL', 'waffle')),
+        SetEnvironmentVariable('TURTLEBOT3_MODEL', model),
         # 온라인 모델 DB 조회 끄기 (WSL 등에서 시작이 수십 초~무한 대기하는 원인)
         SetEnvironmentVariable('GAZEBO_MODEL_DATABASE_URI', ''),
         DeclareLaunchArgument('gui', default_value='true'),
@@ -46,8 +50,9 @@ def generate_launch_description():
             PythonLaunchDescriptionSource(os.path.join(tb3_launch, 'robot_state_publisher.launch.py')),
             launch_arguments={'use_sim_time': use_sim_time}.items()),
         # 로봇 스폰 (Gazebo 플러그인이 /scan, /odom, /tf(odom→base_footprint), /cmd_vel 을 제공)
-        IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(os.path.join(tb3_launch, 'spawn_turtlebot3.launch.py')),
-            launch_arguments={'x_pose': LaunchConfiguration('x_pose'),
-                              'y_pose': LaunchConfiguration('y_pose')}.items()),
+        # turtlebot3 기본 spawn launch 는 /spawn_entity 를 30초만 기다리는데, gzserver 가 늦게 뜨면
+        # (WSL·디스크 캐시 상태에 따라 30초 넘게 걸리기도 함) 로봇 없이 시뮬이 도는 일이 있어 120초로 늘림
+        Node(package='gazebo_ros', executable='spawn_entity.py', output='screen',
+             arguments=['-entity', model, '-file', robot_sdf, '-timeout', '120',
+                        '-x', LaunchConfiguration('x_pose'), '-y', LaunchConfiguration('y_pose'), '-z', '0.01']),
     ])

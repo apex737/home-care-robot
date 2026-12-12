@@ -30,8 +30,8 @@ slam_toolbox:
 
     use_scan_matching: true
     use_scan_barycenter: true
-    minimum_travel_distance: 0.3      # 기본 0.5 → 좁은 실내라 스캔을 더 자주 반영
-    minimum_travel_heading: 0.3       # 기본 0.5 rad
+    minimum_travel_distance: 0.2      # 기본 0.5 → 2m x 3m 아레나라 스캔을 자주 반영
+    minimum_travel_heading: 0.2       # 기본 0.5 rad
     scan_buffer_size: 10
     scan_buffer_maximum_scan_distance: 10.0
     link_match_minimum_response_fine: 0.1

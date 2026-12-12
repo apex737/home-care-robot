@@ -9,31 +9,18 @@ NAV2 planner 의 allow_unknown=true(turtlebot3 waffle.yaml 기본값)를 이용�
   - 마지막에 출발점 (0,0) 으로 돌아와 루프 클로저(처음 본 벽을 다시 보며 오차 보정)를 유도한다.
 """
 import math
+import os
 import time
+
+import yaml
+from ament_index_python.packages import get_package_share_directory
 
 import rclpy
 from geometry_msgs.msg import PoseStamped
 from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 
-# (방, x, y) — map 좌표 (= home_01 월드 좌표, 로봇 출발점이 원점)
-WAYPOINTS = [
-    ('living', -1.6, 0.2),
-    ('living', -1.5, 1.4),
-    ('living', 1.3, 1.4),
-    ('living', 1.3, -0.9),
-    ('living', 0.0, 1.2),
-    ('bedroom', 0.0, 2.6),
-    ('bedroom', -1.8, 2.5),
-    ('bedroom', 0.25, 3.8),
-    ('bedroom', 0.0, 2.6),
-    ('kitchen', 3.0, 0.5),
-    ('kitchen', 3.0, -0.9),
-    ('kitchen', 3.0, 1.5),
-    ('bathroom', 3.0, 2.8),
-    ('bathroom', 2.2, 3.2),
-    ('kitchen', 3.0, 1.2),
-    ('living', 0.0, 0.0),
-]
+# 경유점은 YAML 파일에서 읽는다 (ROS 파라미터 waypoints_file). 형식: waypoints: [[방, x, y], ...]
+DEFAULT_WAYPOINTS = os.path.join(get_package_share_directory('tb3_home'), 'config', 'explore_waypoints.yaml')
 
 GOAL_TIMEOUT_SEC = 90.0
 
@@ -52,6 +39,11 @@ def make_pose(nav, x, y, yaw=0.0):
 def main():
     rclpy.init()
     nav = BasicNavigator()
+    nav.declare_parameter('waypoints_file', DEFAULT_WAYPOINTS)
+    path = nav.get_parameter('waypoints_file').value
+    with open(path) as f:
+        WAYPOINTS = [tuple(w) for w in yaml.safe_load(f)['waypoints']]
+    nav.info(f'경유점 {len(WAYPOINTS)}개: {path}')
     # slam_toolbox 는 lifecycle 노드가 아니라서 amcl 대기(waitUntilNav2Active) 대신 bt_navigator 만 기다린다.
     nav._waitForNodeToActivate('bt_navigator')
 

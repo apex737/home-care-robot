@@ -48,11 +48,19 @@ ros2 launch tb3_home view_map.launch.py
 | 날짜 | 한 일 | 막힌 점 / 메모 |
 |---|---|---|
 | 12/11 | `tb3_home` 패키지 생성(월드 생성기, sim/slam/explore/view_map launch, slam_toolbox 설정, 자동 순회 노드, 맵 주석 도구). home_01 월드에서 slam_toolbox + NAV2 자동 순회로 맵 작성·저장, map_server+RViz2 재로딩 확인 | ① gzserver가 `model://ground_plane`·`sun` 때문에 온라인 모델 DB를 조회하다 멈춤 → 월드에 바닥·조명 직접 정의 + `GAZEBO_MODEL_DATABASE_URI=''`. ② map_saver 기본 `free_thresh 0.25`로 저장하면 다시 불러올 때 미지(205)가 빈칸으로 읽힘 → `0.196`(TurtleBot3 공식 맵과 동일). ③ RViz2 GLSL 링크 오류 로그는 WSLg에서 뜨지만 표시는 정상 |
+| 12/12 | **데모 아레나 기준으로 월드·맵 재작성**: 강의장 구석 2m×3m(실측 전 보수적 추정), 침실+거실 2방, 벽 높이 0.35m(가방·상자 30~40cm). 칸막이 문 0.8m. 침대·소파·탁자는 280mm 마네킹이 누울 크기. NAV2 설정을 `config/nav2_params.yaml`로 복사해 inflation 0.55/1.0→0.35, local costmap 3→2m. 경유점을 `config/explore_waypoints.yaml`로 분리. slam minimum_travel 0.3→0.2. 자동 순회 11/11 성공(188초), 재로딩 검증 | ① 기본 inflation(0.55/1.0m)이면 0.8m 문과 1.2m 폭 침실 전체가 고비용 구역이 됨 → 0.35(로봇 반지름 0.22+여유). ② `setup.py`가 `maps/*`를 모두 설치하다 지워진 `.data` 때문에 빌드 실패 → yaml/pgm/png만 설치. ③ 라이다 높이 0.132m(URDF) → 벽·가구는 0.15m 이상이어야 맵에 찍힘 |
 
 ## 결과 보고
 
-- 완료일: 2026-12-11
-- 완료 기준 충족 여부: 3개 모두 충족. 단 벽 닫힘은 "빈 공간이 맵 밖으로 새지 않음" 기준(아래 측정값)이고, 북쪽 외벽 두 구간이 점선으로 보임
+- 완료일: 2026-12-11 (12/12 데모 아레나 2m×3m·2방으로 재작성, 아래 "12/12 재작성" 참고. 그 아래 12/11 측정값은 이전 7×6m 4방 월드 기록)
+- **12/12 재작성 (현재 맵)**
+  - 월드: 바깥 벽 중심선 x[-1.0, 2.0] × y[-1.0, 1.0], 칸막이 x=0.8(문 y[-0.4, 0.4]). 거실 1.8×2.0m, 침실 1.2×2.0m
+  - 맵: 59×38px = 2.95×1.90m, origin (-0.951, -0.958). 점유 358 / 빈칸 1700(4.2㎡) / 미지 184 px. 재로딩한 `/map`도 같은 값
+  - 출발점에서 빈칸 1697/1700칸 도달(두 방이 문으로 연결). 벽 닫힘: 1px 팽창 시 닫힘(0px에서는 남쪽 벽 1칸 새는 점선 현상, 이전 맵과 같은 원인)
+  - 자동 순회 11/11 성공, 188초
+  - 이미지: `step/img/step1_home-01_annotated.png` 갱신
+  - 남은 문제: 아레나 실측(12/21) 후 `gen_world.py`의 X0~Y1·PARTITION_X·DOOR만 바꿔 다시 생성. 실물 벽이 가방·상자라 틈이 있으면 라이다가 새므로 틈을 막을 것
+- 완료 기준 충족 여부(12/11): 3개 모두 충족. 단 벽 닫힘은 "빈 공간이 맵 밖으로 새지 않음" 기준(아래 측정값)이고, 북쪽 외벽 두 구간이 점선으로 보임
 - 결과물
   - 패키지: `ros2_ws/src/tb3_home/` (월드 `worlds/home_01.world` ← `tb3_home/gen_world.py`, launch 4종, `config/slam_toolbox.yaml`)
   - 맵: `ros2_ws/src/tb3_home/maps/home-01.pgm`, `home-01.yaml`

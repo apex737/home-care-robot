@@ -16,7 +16,7 @@ setup(
         ('share/' + package_name + '/config', glob('config/*.yaml')),
         ('share/' + package_name + '/rviz', glob('rviz/*.rviz')),
         # 맵 파일은 저장 후 colcon build 를 다시 해야 share 에 반영된다
-        ('share/' + package_name + '/maps', glob('maps/*')),
+        ('share/' + package_name + '/maps', glob('maps/*.yaml') + glob('maps/*.pgm') + glob('maps/*.png')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,

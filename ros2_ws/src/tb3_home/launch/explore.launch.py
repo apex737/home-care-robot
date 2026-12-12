@@ -18,8 +18,8 @@ from launch_ros.actions import Node
 
 def generate_launch_description():
     nav2_launch = os.path.join(get_package_share_directory('nav2_bringup'), 'launch', 'navigation_launch.py')
-    nav2_params = os.path.join(get_package_share_directory('turtlebot3_navigation2'),
-                               'param', 'humble', 'waffle.yaml')
+    # 데모 아레나에 맞춘 NAV2 설정 (TurtleBot3 waffle.yaml 에서 inflation 등만 조정)
+    nav2_params = os.path.join(get_package_share_directory('tb3_home'), 'config', 'nav2_params.yaml')
     use_sim_time = LaunchConfiguration('use_sim_time')
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='true'),

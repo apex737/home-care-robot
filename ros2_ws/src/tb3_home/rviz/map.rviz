@@ -47,9 +47,9 @@ Visualization Manager:
     Current:
       Class: rviz_default_plugins/TopDownOrtho
       Name: Current View
-      Scale: 60
-      X: 1
-      Y: 1.5
+      Scale: 110
+      X: 0.5
+      Y: 0
       Angle: 0
       Target Frame: <Fixed Frame>
       Value: TopDownOrtho (rviz_default_plugins)
