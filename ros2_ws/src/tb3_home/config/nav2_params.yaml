@@ -1,6 +1,7 @@
 # NAV2 설정 — TurtleBot3 waffle.yaml(humble) 복사본에서 데모 아레나(2m x 3m, 문 폭 0.8m)에 맞게 바꾼 것
 # 바꾼 값
 #   global/local inflation_radius 0.55/1.0 -> 0.35 : 로봇 반지름 0.22m + 여유 0.13m.
+#   obstacle_layer 관측원 person 추가 (12/12): robot_node 의 누운 사람 가상 장애물 /virtual_obstacles
 #       기본값이면 0.8m 문과 1m 폭 침실 전체가 '비용 높은 구역'이 되어 경로가 막히거나 벽에 붙어 돈다.
 #   local_costmap width/height 3 -> 2 (m) : 아레나가 작아 지역 지도를 줄임
 #   amcl set_initial_pose true, initial_pose (0,0,0) : 로봇이 항상 출발점(map 원점)에서 켜지므로
@@ -202,13 +203,24 @@ local_costmap:
       obstacle_layer:
         plugin: nav2_costmap_2d::ObstacleLayer
         enabled: true
-        observation_sources: scan
+        observation_sources: scan person
         scan:
           topic: /scan
           max_obstacle_height: 2.0
           clearing: true
           marking: true
           data_type: LaserScan
+        person:
+          # robot_node 가 보내는 누운 사람 가상 장애물 (map 좌표 점구름). 라이다에 안 보이는 마네킹 위로 경로가 나지 않게.
+          # clearing 은 라이다가 하지만 매 갱신 다시 표시됨. 사람이 없어지면 빈 점구름으로 지움
+          topic: /virtual_obstacles
+          data_type: PointCloud2
+          marking: true
+          clearing: false
+          min_obstacle_height: 0.0
+          max_obstacle_height: 2.0
+          obstacle_max_range: 6.0
+          obstacle_min_range: 0.0
       voxel_layer:
         plugin: nav2_costmap_2d::VoxelLayer
         enabled: true
@@ -257,7 +269,7 @@ global_costmap:
       obstacle_layer:
         plugin: nav2_costmap_2d::ObstacleLayer
         enabled: true
-        observation_sources: scan
+        observation_sources: scan person
         scan:
           topic: /scan
           max_obstacle_height: 2.0
@@ -267,6 +279,17 @@ global_costmap:
           raytrace_max_range: 3.0
           raytrace_min_range: 0.0
           obstacle_max_range: 2.5
+          obstacle_min_range: 0.0
+        person:
+          # robot_node 가 보내는 누운 사람 가상 장애물 (map 좌표 점구름). 라이다에 안 보이는 마네킹 위로 경로가 나지 않게.
+          # clearing 은 라이다가 하지만 매 갱신 다시 표시됨. 사람이 없어지면 빈 점구름으로 지움
+          topic: /virtual_obstacles
+          data_type: PointCloud2
+          marking: true
+          clearing: false
+          min_obstacle_height: 0.0
+          max_obstacle_height: 2.0
+          obstacle_max_range: 6.0
           obstacle_min_range: 0.0
       voxel_layer:
         plugin: nav2_costmap_2d::VoxelLayer

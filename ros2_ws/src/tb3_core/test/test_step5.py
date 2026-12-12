@@ -387,3 +387,72 @@ def test_normal_report_is_emergency_severity_and_first_position_kept():
     d, _ = run(f, [(15, obs(), ('floor', None, (1.2, 0.1)))])
     assert d.skill == 'report_emergency' and d.severity == 'emergency'
     assert f.first_position == (1.0, 0.0) and f.position == (1.2, 0.1)
+
+
+# ---------------------------------------------------------------- 끼임 (stuck.py)
+from tb3_core.stuck import StallMonitor, rear_clear  # noqa: E402
+
+
+def _feed_stall(m, sec, cmd, odom, t0=0.0, dt=0.1):
+    t, hit = t0, False
+    for _ in range(int(round(sec / dt))):
+        m.on_cmd(*cmd, t)
+        hit = m.update(*odom, t) or hit
+        t += dt
+    return hit, t
+
+
+def test_stall_when_commanded_but_not_moving():
+    m = StallMonitor(stall_sec=3.0)
+    hit, t = _feed_stall(m, 2.5, (0.0, 0.7), (0.0, 0.0))
+    assert not hit                                   # 3초 전에는 아님
+    hit, t = _feed_stall(m, 1.0, (0.0, 0.7), (0.0, 0.0), t0=t)
+    assert hit                                       # 12/12 Gazebo: 회전 명령 0.7 인데 바퀴 0
+    hit, t = _feed_stall(m, 5.0, (0.0, 0.7), (0.0, 0.0), t0=t)
+    assert not hit                                   # 한 번 보고하면 reset 전까지 조용히
+    m.reset()
+    hit, _ = _feed_stall(m, 3.5, (0.0, 0.7), (0.0, 0.0), t0=t)
+    assert hit
+
+
+def test_no_stall_when_moving_or_no_command():
+    m = StallMonitor(stall_sec=3.0)
+    assert not _feed_stall(m, 10, (0.2, 0.0), (0.19, 0.0))[0]      # 잘 움직임
+    assert not _feed_stall(m, 10, (0.0, 0.0), (0.0, 0.0))[0]       # 명령 없음(정지)
+    assert not _feed_stall(m, 10, (0.0, 0.05), (0.0, 0.0))[0]      # 관찰 중 방향 유지 같은 작은 명령
+    m2 = StallMonitor(stall_sec=3.0)
+    m2.on_cmd(0.0, 0.7, 0.0)                                       # 명령이 끊겨 오래됨
+    assert not any(m2.update(0.0, 0.0, 1.0 + 0.1 * i) for i in range(50))
+
+
+def test_stall_interrupted_by_motion_restarts_count():
+    m = StallMonitor(stall_sec=3.0)
+    _, t = _feed_stall(m, 2.0, (0.2, 0.0), (0.0, 0.0))
+    _, t = _feed_stall(m, 0.5, (0.2, 0.0), (0.2, 0.0), t0=t)       # 잠깐 움직임
+    hit, _ = _feed_stall(m, 2.0, (0.2, 0.0), (0.0, 0.0), t0=t)
+    assert not hit
+
+
+def test_rear_clear():
+    n = 360
+    inc = 2 * math.pi / n
+    ranges = [1.0] * n
+    assert rear_clear(ranges, 0.0, inc)
+    ranges[180] = 0.2                                # 바로 뒤 20cm 에 물체
+    assert not rear_clear(ranges, 0.0, inc)
+    ranges = [float('inf')] * n                      # 유효값 없음 = 모름 → 위험으로 봄
+    assert not rear_clear(ranges, 0.0, inc)
+    ranges = [1.0] * n
+    ranges[0] = 0.1                                  # 앞(0°)이 막힌 건 상관없음
+    assert rear_clear(ranges, 0.0, inc)
+    ranges = [1.0] * n
+    ranges[0] = 0.1                                  # angle_min=-π 면 0번이 뒤쪽 → 막힘
+    assert not rear_clear(ranges, -math.pi, inc)
+
+
+
+def test_disc_points():
+    from tb3_core.geometry import disc_points
+    pts = disc_points((1.0, -0.5), radius=0.15, step=0.05)
+    assert all(math.hypot(x - 1.0, y + 0.5) <= 0.15 + 1e-6 for x, y, _ in pts)
+    assert (1.0, -0.5, 0.1) in pts and len(pts) == 29          # 7x7 격자 중 원 안

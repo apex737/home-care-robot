@@ -47,10 +47,20 @@ tb3_robot:
     odom_topic: /odom                      # 관찰 시 '정말 멈췄는지' 확인 (이동 취소 후에도 2초 넘게 조금씩 돎)
     cmd_vel_topic: /cmd_vel                # 관찰 시작 때 0 속도를 1초 보냄
     still_lin: 0.01
-    still_ang: 0.1              # 시뮬은 정지 명령 뒤에도 0.02~0.05rad/s 로 미끄러짐 → 비전이 회전 보정, 여기선 확실한 회전만
+    still_ang: 0.4              # 시뮬 로봇은 명령 없이도 0.05~0.37rad/s 로 돎(캐스터 마찰 0 으로도 안 고쳐짐) → 비전이 회전 보정, 확실한 회전만 관찰 재시작
     face_deadband: 0.08         # 관찰 중 사람 방향 유지 (rad). 시뮬 로봇이 정지 후에도 돌아 사람이 화면 밖으로 밀려나던 문제
     face_gain: 1.0
     face_max_w: 0.06            # still_ang 아래 (보정 회전이 관찰을 끊지 않게). 0.3 이면 AMCL 방향 튐에 크게 반응해 대기 반복
+    # 끼임 (stuck.py): 명령은 있는데 stall_sec 동안 안 움직임 → 뒤가 비면 후진 10cm, 막혔으면 제자리 회전 → 하던 일 계속
+    stall_sec: 3.0
+    scan_topic: /scan
+    recover_back_speed: 0.05
+    recover_sec: 2.0
+    recover_turn_speed: 0.6
+    stuck_max: 3                # 연속 끼임 또는 순찰 연속 실패 이만큼 → mode=error (heartbeat modules.navigation=error)
+    stuck_retry_sec: 60.0
+    virtual_obstacle_topic: /virtual_obstacles   # 사람 추정 위치를 NAV2 가상 장애물로 (nav2_params obstacle_layer.person)
+    person_obstacle_radius: 0.15
     moved_min_sec: 1.0                     # activity=moving 이 이만큼 이어져야 '움직임' → 응급 아님
     approach_if_farther: 1.0               # 사람까지 이보다 멀면 다가가서 관찰 (멀면 작게 찍혀 키포인트 떨림이 커짐)
     observe_dist: 0.7                      #   … 사람에서 이 거리까지

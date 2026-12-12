@@ -72,3 +72,17 @@ def side_views(target, robot_xy, dist, angles=(math.pi / 2, -math.pi / 2)):
         px, py = tx + dist * math.cos(th), ty + dist * math.sin(th)
         out.append((px, py, math.atan2(ty - py, tx - px)))
     return out
+
+
+def disc_points(center, radius=0.15, step=0.05, z=0.1):
+    """center 둘레 반지름 radius 원판을 step 간격 점들로 [(x, y, z)]. 누운 사람을 NAV2 가상 장애물로 넣을 때 씀
+    (175mm 마네킹은 누우면 두께 5cm 라 라이다(0.132m)에 안 보여, 다시 보기 경로가 사람 위를 지날 수 있었다)."""
+    cx, cy = center
+    n = int(round(radius / step))
+    out = []
+    for i in range(-n, n + 1):
+        for j in range(-n, n + 1):
+            dx, dy = i * step, j * step
+            if dx * dx + dy * dy <= radius * radius + 1e-9:
+                out.append((cx + dx, cy + dy, z))
+    return out

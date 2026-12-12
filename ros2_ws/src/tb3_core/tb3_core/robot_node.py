@@ -32,11 +32,13 @@ from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import BatteryState, CameraInfo, CompressedImage, Image
-from std_msgs.msg import String
+from sensor_msgs.msg import BatteryState, CameraInfo, CompressedImage, Image, LaserScan, PointCloud2
+from sensor_msgs_py import point_cloud2
+from std_msgs.msg import Header, String
 
 from tb3_core.events import EventIdGen, EventSender, Incident
-from tb3_core.geometry import GroundProjector, point_toward, side_views
+from tb3_core.geometry import GroundProjector, disc_points, point_toward, side_views
+from tb3_core.stuck import StallMonitor, rear_clear, rear_min
 from tb3_core.heartbeat import COMPLETED, FAILED, CommandTracker, HeartbeatBuilder, person_unavailable
 from tb3_core.http_sender import HeartbeatSender
 from tb3_core.patrol import Patrol
@@ -98,11 +100,22 @@ class RobotNode(Node):
         p('odom_topic', '/odom')
         p('cmd_vel_topic', '/cmd_vel')
         p('still_lin', 0.01)               # 오도메트리 속도가 이 아래면 정지 (m/s, rad/s)
-        p('still_ang', 0.1)                # 느린 미끄럼 회전(시뮬 0.02~0.07)은 비전이 회전 보정 → 확실한 회전만 '움직임'
+        p('still_ang', 0.4)                # 시뮬 로봇은 명령 없이도 0.05~0.37rad/s 로 돎 → 비전이 회전 보정, 확실한 회전만 관찰 재시작
         p('face_deadband', 0.08)           # 관찰 중 사람 방향 유지: 이 각도(rad, 약 4.6°) 넘게 벗어나면 돌려 맞춤
         p('face_gain', 1.0)                # 회전 속도 = gain × 각도 오차 (rad/s)
-        p('face_max_w', 0.06)              # still_ang(0.1) 아래로: 보정 회전이 관찰을 끊지 않게 (비전이 회전 보정)
+        p('face_max_w', 0.06)              # still_ang 아래로: 보정 회전이 관찰을 끊지 않게 (비전이 회전 보정)
         p('moved_min_sec', 1.0)
+        # 끼임 (stuck.py): 명령은 있는데 stall_sec 동안 안 움직임 → 복구(뒤가 비면 후진, 막혔으면 제자리 회전) → 하던 일 계속
+        p('stall_sec', 3.0)
+        p('scan_topic', '/scan')
+        p('recover_back_speed', 0.05)      # 후진 속도 m/s
+        p('recover_sec', 2.0)              # 복구 동작 시간 (후진 0.05 × 2 = 10cm)
+        p('recover_turn_speed', 0.6)       # 뒤가 막혔을 때 제자리 회전 rad/s
+        p('stuck_max', 3)                  # 끼임이 연속 이만큼(또는 순찰 연속 실패 이만큼)이면 mode=error, 순찰 멈춤
+        p('stuck_retry_sec', 60.0)         # error 에서 이만큼마다 복구 후 순찰 재시도
+        # 사람 추정 위치를 NAV2 가상 장애물로 (nav2_params.yaml obstacle_layer 의 person 관측원)
+        p('virtual_obstacle_topic', '/virtual_obstacles')
+        p('person_obstacle_radius', 0.15)  # 마네킹 길이 0.175m + 위치 추정 오차 약 0.1m
         p('approach_if_farther', 1.0)      # 경로 B: 사람이 이보다 멀면 다가가서 관찰
         p('observe_dist', 0.7)             #   … 사람에서 이 거리까지
         g = lambda name: self.get_parameter(name).value   # noqa: E731
@@ -153,6 +166,21 @@ class RobotNode(Node):
         # 관찰할 때 로봇이 정말 멈췄는지: 이동 취소 후에도 2초 넘게 조금씩 회전하는 것을 12/12 시험에서 확인
         self.still_lin, self.still_ang = g('still_lin'), g('still_ang')
         self.face_deadband, self.face_gain, self.face_max_w = g('face_deadband'), g('face_gain'), g('face_max_w')
+        self.stall = StallMonitor(stall_sec=g('stall_sec'))
+        self.recover_back, self.recover_sec, self.recover_turn = (g('recover_back_speed'), g('recover_sec'),
+                                                                  g('recover_turn_speed'))
+        self.stuck_max, self.stuck_retry_sec = g('stuck_max'), g('stuck_retry_sec')
+        self.stuck_count = 0             # 연속 끼임 (순찰 도착하면 0)
+        self._recovery = None            # 복구 동작 중: {'until', 'twist', 'resume'}
+        self.error_reason = None         # mode=error 이유 ('stuck' / 'nav_failed_repeatedly' / 'nav2_unavailable')
+        self._error_retry_at = 0.0
+        self._arrived_seen = 0
+        self._scan = None
+        self.create_subscription(LaserScan, g('scan_topic'), self._on_scan, qos_profile_sensor_data)
+        self.create_subscription(Twist, g('cmd_vel_topic'), self._on_cmd_vel, 10)
+        self.obst_pub = self.create_publisher(PointCloud2, g('virtual_obstacle_topic'), 10)
+        self.obst_radius = g('person_obstacle_radius')
+        self._obst_sent = None           # 마지막으로 보낸 장애물 중심 (None = 빈 점구름 보냄)
         self.robot_moving = None
         self._odom_twist = (0.0, 0.0)
         self.create_subscription(Odometry, g('odom_topic'), self._on_odom, 10)
@@ -192,6 +220,13 @@ class RobotNode(Node):
         elif msg.voltage > 0.0:
             # 전압-잔량은 실제로는 비선형(방전 곡선)이라 대략값. 데모의 '배터리 낮음' 표시 정도로만 쓴다
             self.battery = (msg.voltage - self.batt_empty_v) / (self.batt_full_v - self.batt_empty_v)
+
+    def _on_scan(self, msg):
+        self._scan = msg
+
+    def _on_cmd_vel(self, msg):
+        # NAV2(velocity_smoother) 와 이 노드가 내는 명령 모두. 관찰 중 방향 유지(≤0.06rad/s)는 기준 아래라 안 셈
+        self.stall.on_cmd(msg.linear.x, msg.angular.z, time.monotonic())
 
     def _on_odom(self, msg):
         t = msg.twist.twist
@@ -282,14 +317,31 @@ class RobotNode(Node):
     # ------------------------------------------------------------------ 주기 작업
     def _tick(self):
         nav_ok = self.nav._client.server_is_ready()
+        now = time.monotonic()
+        if self._recovery is not None:                       # 끼임 복구 동작 중이면 그것만
+            self._recovery_tick(now)
+            self._poll_commands()
+            return
         if self.mode in ('idle', 'error') and self._autostart and nav_ok and self.nav.pose() is not None:
-            self.mode = 'patrol'
-            self.patrol.resume()
+            if self.error_reason in ('stuck', 'nav_failed_repeatedly'):
+                if now >= self._error_retry_at:
+                    self.get_logger().info(f'[끼임] error({self.error_reason}) 재시도: 복구 동작 후 순찰')
+                    self.stuck_count = self.stuck_max - 1      # 한 번 더 끼면 바로 error
+                    self.patrol.stats['consecutive_failures'] = 0
+                    self._start_recovery(resume=self._resume_patrol_after_error)
+            else:
+                self.mode, self.error_reason = 'patrol', None
+                self.patrol.resume()
         if self.mode == 'patrol' and not nav_ok:
             self.get_logger().error('NAV2 액션 서버 없음 → mode=error, 순찰 중단')
             self.patrol.stop()
-            self.mode = 'error'
-        if time.monotonic() < self._zero_until and self.nav.state != 'moving':
+            self.mode, self.error_reason = 'error', 'nav2_unavailable'
+        if self.mode == 'patrol':
+            self._stuck_watch(now)
+        if self._recovery is not None:
+            self._poll_commands()
+            return
+        if now < self._zero_until and self.nav.state != 'moving':
             self.cmd_pub.publish(Twist())
         if self.mode == 'patrol':
             if self.sub == 'patrolling':
@@ -298,9 +350,101 @@ class RobotNode(Node):
                 self._path_b()
         elif self.mode == 'emergency':
             self._emergency_tick()
+        self._publish_person_obstacle()
+        self._poll_commands()
+
+    def _publish_person_obstacle(self):
+        """관찰·다시 보기·응급 중엔 사람 추정 위치 둘레를 점구름으로 계속 보낸다 (costmap 이 매 갱신 다시 표시).
+        대상이 없어지면 빈 점구름을 한 번 보낸다 — NAV2 관측 버퍼는 마지막 점구름을 계속 쓰기 때문."""
+        if self.mode == 'emergency':
+            c = self._last_target
+        elif self.finding is not None and self.finding.phase != 'patrol':
+            c = self.finding.position
+        else:
+            c = None
+        if c is None and self._obst_sent is None:
+            return
+        c = None if c is None else (float(c[0]), float(c[1]))
+        pts = disc_points(c, self.obst_radius) if c is not None else []
+        hdr = Header(frame_id='map', stamp=self.get_clock().now().to_msg())
+        self.obst_pub.publish(point_cloud2.create_cloud_xyz32(hdr, pts))
+        if c is None:
+            self.get_logger().info('[가상 장애물] 사람 표시 지움')
+        elif self._obst_sent is None:
+            self.get_logger().info(f'[가상 장애물] 사람 {self._fmt(c)} 둘레 {self.obst_radius:.2f}m 표시')
+        self._obst_sent = c
+
+    def _poll_commands(self):
         for seq, code, data in self.sender.poll():
             if code == 200 and data is not None:
                 self.cmds.on_response(data)
+
+    # ------------------------------------------------------------------ 끼임
+    def _stuck_watch(self, now):
+        """순찰·다시 보기 이동 중 끼임 감시. 응급 중(경로 A 접근)은 Step 6 에서 nav_failed 와 함께 다룬다."""
+        if self.patrol.stats['arrived'] != self._arrived_seen:      # 순찰 지점 도착 = 잘 움직이고 있음
+            self._arrived_seen = self.patrol.stats['arrived']
+            self.stuck_count = 0
+        v, w = self._odom_twist
+        if self.stall.update(v, w, now):
+            self.stuck_count += 1
+            self.get_logger().warning(f'[끼임] 명령은 있는데 {self.stall.stall_sec:.0f}초 동안 안 움직임 '
+                                      f'({self.stuck_count}/{self.stuck_max}회째) nav={self.nav.state}')
+            if self.stuck_count >= self.stuck_max:
+                self._enter_stuck_error('stuck')
+            else:
+                self._start_recovery(resume=self._resume_after_recovery())
+        elif self.patrol.stats['consecutive_failures'] >= self.stuck_max:
+            # 바퀴가 헛돌아 오도메트리로는 못 잡는 끼임·막힌 길 → 순찰 지점에 연속으로 못 감
+            self.get_logger().warning(f'[끼임] 순찰 지점 연속 {self.stuck_max}회 실패')
+            self._enter_stuck_error('nav_failed_repeatedly')
+
+    def _enter_stuck_error(self, reason):
+        self.get_logger().error(f'[끼임] mode=error ({reason}) → 순찰 멈춤, {self.stuck_retry_sec:.0f}초 뒤 재시도')
+        self.patrol.stop()
+        self.nav.cancel()
+        self.finding, self.sub = None, 'patrolling'
+        self.mode, self.error_reason = 'error', reason
+        self._error_retry_at = time.monotonic() + self.stuck_retry_sec
+        self.cmd_pub.publish(Twist())
+
+    def _resume_after_recovery(self):
+        """복구 뒤 하던 일로: 순찰이면 같은 지점부터, 다시 보기 중이면 다음 후보로."""
+        if self.sub == 'repositioning' and self.finding is not None:
+            f = self.finding
+            return lambda: self._next_reposition_goal(f, time.monotonic())
+        return self.patrol.resume
+
+    def _resume_patrol_after_error(self):
+        self.mode, self.error_reason = 'patrol', None
+        self.patrol.resume()
+
+    def _start_recovery(self, resume):
+        """이동 취소 → 뒤가 비었으면 후진, 아니면 제자리 회전 (recover_sec) → resume()."""
+        self.patrol.stop()
+        self.nav.cancel()
+        t = Twist()
+        sc = self._scan
+        rm = rear_min(sc.ranges, sc.angle_min, sc.angle_increment) if sc is not None else None
+        if sc is not None and rear_clear(sc.ranges, sc.angle_min, sc.angle_increment):
+            t.linear.x = -self.recover_back
+            how = f'뒤 {rm:.2f}m 비어 있음 → 후진 {self.recover_back * self.recover_sec * 100:.0f}cm'
+        else:
+            t.angular.z = self.recover_turn
+            how = f'뒤 {"모름" if rm is None else f"{rm:.2f}m"} → 제자리 회전'
+        self.get_logger().info(f'[끼임] 복구: {how}')
+        self._recovery = {'until': time.monotonic() + self.recover_sec, 'twist': t, 'resume': resume}
+
+    def _recovery_tick(self, now):
+        r = self._recovery
+        if now < r['until']:
+            self.cmd_pub.publish(r['twist'])
+            return
+        self.cmd_pub.publish(Twist())
+        self._recovery = None
+        self.stall.reset()
+        self.get_logger().info('[끼임] 복구 동작 끝 → 하던 일 계속')
+        r['resume']()
 
     # ------------------------------------------------------------------ 경로 B: 순찰 중 발견
     def _is_ignored(self, pos, now):
@@ -322,6 +466,11 @@ class RobotNode(Node):
                 return
             gr = self._ground(o, pose)
             if gr is not None and self._is_ignored(gr[2], now):
+                return
+            if gr is not None and gr[2] is not None and self.rooms.room_of(gr[2][0], gr[2][1]) is None:
+                # 바닥 투영이 방 밖(벽 너머)으로 나옴 = 오검출이거나 투영이 틀림 (12/12: (−0.82, 2.39) 로 17초 헛관찰)
+                self.get_logger().info(f'[경로 B] 사람 추정 위치 {self._fmt(gr[2])} 가 방 밖 → 무시',
+                                       throttle_duration_sec=5.0)
                 return
             f = Finding(self.pcfg)
             f.update(o, now, gr)
@@ -532,8 +681,9 @@ class RobotNode(Node):
         cam = 'unknown'
         if self._camera_last is not None:
             cam = 'ok' if time.monotonic() - self._camera_last < self.camera_stale_sec else 'error'
+        nav = 'ok' if self.nav._client.server_is_ready() and self.error_reason is None else 'error'
         return {'camera': cam,
-                'navigation': 'ok' if self.nav._client.server_is_ready() else 'error',
+                'navigation': nav,
                 'pose_detection': self._pose_detection_state(),
                 'microphone': 'unknown', 'speaker': 'unknown'}
 
