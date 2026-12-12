@@ -1,0 +1,70 @@
+"""방 정보(home-01_rooms.yaml) 읽기와 pose → room 판정.
+
+ROS 에 의존하지 않는 순수 파이썬이라 윈도우에서도 pytest 로 바로 시험할 수 있다.
+
+    rooms = RoomMap.load('home-01_rooms.yaml')
+    rooms.room_of(0.1, 0.2)     # 'living' / 'bedroom' / None(어느 방에도 없음)
+    rooms.goal_of('bedroom')    # (x, y, yaw) 또는 None
+    rooms.in_lying_zone(1.7, 0.6)   # 'bed' / 'sofa' / None
+"""
+import yaml
+
+
+def point_in_polygon(x, y, poly):
+    """레이 캐스팅: 점에서 +x 방향으로 반직선을 쏴서 다각형 변과 몇 번 만나는지 센다.
+
+    홀수 번이면 안, 짝수 번이면 밖. 꼭짓점 순서(시계/반시계)와 무관하다.
+    경계 위의 점은 어느 쪽으로 나올지 정해져 있지 않으므로, 방이 맞닿는 경계(칸막이)는
+    room_of 에서 '먼저 적힌 방'으로 정해진다.
+    """
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        if (y1 > y) != (y2 > y):        # 이 변이 점의 y 높이를 가로지를 때만
+            x_cross = x1 + (y - y1) * (x2 - x1) / (y2 - y1)
+            if x < x_cross:
+                inside = not inside
+    return inside
+
+
+class RoomMap:
+    def __init__(self, data):
+        self.map_id = data.get('map_id')
+        self.rooms = {k: [tuple(p) for p in v] for k, v in (data.get('rooms') or {}).items()}
+        self.goals = {k: tuple(v) for k, v in (data.get('room_goals') or {}).items()}
+        self.lying_zones = {k: [tuple(p) for p in v]
+                            for k, v in (data.get('lying_allowed_zones') or {}).items()}
+        for name, g in self.goals.items():
+            if len(g) != 3:
+                raise ValueError(f'room_goals.{name} 는 [x, y, yaw] 여야 함: {g}')
+
+    @classmethod
+    def load(cls, path):
+        with open(path, encoding='utf-8') as f:
+            return cls(yaml.safe_load(f))
+
+    def room_of(self, x, y):
+        """좌표가 속한 방 이름. 어느 방에도 없으면 None (heartbeat room = null)."""
+        if x is None or y is None:
+            return None
+        for name, poly in self.rooms.items():
+            if point_in_polygon(x, y, poly):
+                return name
+        return None
+
+    def goal_of(self, room):
+        return self.goals.get(room)
+
+    def in_lying_zone(self, x, y, margin=0.0):
+        """누워도 되는 구역(침대·소파) 이름. margin 만큼 바깥까지 구역으로 본다(사각형 구역 기준 근사)."""
+        for name, poly in self.lying_zones.items():
+            xs = [p[0] for p in poly]
+            ys = [p[1] for p in poly]
+            if margin > 0:
+                if min(xs) - margin <= x <= max(xs) + margin and min(ys) - margin <= y <= max(ys) + margin:
+                    return name
+            elif point_in_polygon(x, y, poly):
+                return name
+        return None
