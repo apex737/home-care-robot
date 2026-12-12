@@ -1,0 +1,32 @@
+# 비전 노드 설정 (ros2 launch tb3_vision vision.launch.py). 모델 교체·임계값 조정은 여기서만
+tb3_vision:
+  ros__parameters:
+    # 입력: Gazebo 카메라(raw). 실물 Pi: /camera/image_raw/compressed + compressed: true
+    image_topic: /camera/image_raw
+    compressed: false
+    max_fps: 10.0                 # 처리 상한. 실물은 Pi 가 약 5fps 로 보냄
+
+    model: ~/tb3_models/yolo26m-pose.pt   # 기본 m (12/12 결정). 정확도 우선: yolo26x-pose.pt
+    imgsz: 640
+    device: '0'                   # GPU 0, CPU 는 'cpu'
+    rotate: fallback              # off / fallback(원본에서 person_conf 미만이면 ±90° 추가) / always
+
+    min_conf: 0.10                # 이보다 낮은 박스는 버림 (표시용 하한)
+    cand_conf: 0.30               # 후보: 주행 중 '다가가서 다시 볼' 근거
+    person_conf: 0.55             # 확정 (CLAUDE.md 0.55~0.60)
+    kp_ok: 0.5                    # 키포인트 보임 기준
+    torso_lying_deg: 35.0         # 몸통 축이 수평에서 이 각도 이내면 누움
+    aspect_lying: 1.25            # 몸통이 안 보일 때 보조 판정 bbox W/H
+    standing_max_aspect: 0.8      # standing 은 bbox W/H 이하일 때만 (발이 카메라 쪽 누움 오판 방지, 실측 0.49 vs 0.94)
+    standing_min_thigh_deg: 60.0  # standing 은 허벅지가 보이고 이 각도 이상(세로)일 때만. 다리 안 보이면 unknown
+    bend_min_thigh_deg: 60.0      # 몸통 수평이어도 허벅지가 이 각도 이상 세로·무릎이 아래면 허리 굽힘(lying 아님)
+
+    window_sec: 2.0               # 시간 누적 창 (초). 프레임 수가 아니라 시간 → Pi 5fps·웹캠 14fps 에서 같은 기준
+    lying_ratio: 0.7              # 창의 70% 이상 누움이면 lying 확정
+    activity_sec: 1.5             # 움직임 판정 창 (초)
+    moving_thresh: 0.02           # 키포인트 이동 / bbox 대각선 중앙값 (5fps 프레임 간격 기준으로 환산)
+    stale_sec: 2.0                # 영상이 이만큼 끊기면 observation_quality=unavailable
+
+    timezone: Asia/Seoul
+    publish_annotated: true       # /vision/annotated/compressed
+    record_path: ''               # 예: ~/tb3_records/vision.mp4 (발표 자료용 녹화)

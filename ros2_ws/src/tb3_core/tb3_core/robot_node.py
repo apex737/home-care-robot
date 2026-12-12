@@ -11,6 +11,7 @@ Step 5 의 응급 상태기계·판단 정책, Step 6·7 의 events/captures 전
   - 0.2초 tick: 순찰 진행, 서버 응답(명령) 처리
   - heartbeat_period(벽시계): heartbeat 만들어 전송 스레드에 맡김 (기다리지 않음)
 """
+import json
 import math
 import os
 import time
@@ -21,8 +22,9 @@ from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import BatteryState, CameraInfo, CompressedImage, Image
+from std_msgs.msg import String
 
-from tb3_core.heartbeat import CommandTracker, HeartbeatBuilder
+from tb3_core.heartbeat import CommandTracker, HeartbeatBuilder, person_unavailable
 from tb3_core.http_sender import HeartbeatSender
 from tb3_core.patrol import Patrol
 from tb3_nav.go_to import GoTo
@@ -55,6 +57,8 @@ class RobotNode(Node):
         p('camera_topic', '/camera/camera_info')
         p('camera_msg_type', 'camera_info')   # camera_info / compressed / raw
         p('camera_stale_sec', 3.0)
+        p('person_topic', '/person_observation')   # tb3_vision 출력 (JSON)
+        p('person_stale_sec', 2.0)                 # 이보다 오래된 관찰이면 unavailable
         g = lambda name: self.get_parameter(name).value   # noqa: E731
 
         self.rooms = RoomMap.load(g('rooms_file'))
@@ -79,6 +83,11 @@ class RobotNode(Node):
         self.create_subscription(CAMERA_TYPES[g('camera_msg_type')], g('camera_topic'),
                                  self._on_camera, qos_profile_sensor_data)
 
+        self.person_obs = None           # 비전 노드의 마지막 관찰 (dict)
+        self._person_mono = None
+        self.person_stale_sec = g('person_stale_sec')
+        self.create_subscription(String, g('person_topic'), self._on_person, 10)
+
         self.create_timer(0.2, self._tick)
         # heartbeat 는 '벽시계' 기준 주기여야 한다(서버가 수신 시각으로 10초/30초 판정).
         # use_sim_time 이면 기본 타이머는 Gazebo 시계를 따라가 실시간보다 느려질 수 있어 STEADY 시계로 돌린다
@@ -101,6 +110,28 @@ class RobotNode(Node):
 
     def _on_camera(self, _msg):
         self._camera_last = time.monotonic()
+
+    def _on_person(self, msg):
+        try:
+            self.person_obs = json.loads(msg.data)
+            self._person_mono = time.monotonic()
+        except ValueError:
+            self.get_logger().warning('person_observation JSON 해석 실패', throttle_duration_sec=10.0)
+
+    def _person(self):
+        """heartbeat person 필드. 비전 노드가 없거나 관찰이 오래됐으면 관찰 불가(detected=null).
+        person.room 은 로봇 카메라로 본 사람이므로 '로봇이 있는 방'으로 근사한다(깊이 없는 RGB 라 거리 미상)."""
+        o = self.person_obs
+        if o is None or time.monotonic() - self._person_mono > self.person_stale_sec:
+            return person_unavailable()
+        pose = self.nav.pose()
+        return {'detected': o.get('detected'),
+                'confidence': o.get('confidence'),
+                'room': (self.rooms.room_of(pose[0], pose[1]) if pose else None) if o.get('detected') else None,
+                'posture': o.get('posture', 'unknown'),
+                'activity': o.get('activity', 'unknown'),
+                'observation_quality': o.get('observation_quality', 'unavailable'),
+                'observed_at': o.get('observed_at')}
 
     def _log_level(self, level, msg):
         # rclpy: 같은 코드 줄에서 로그 수준을 바꾸면 ValueError → 줄을 나눔 (Step 2 에서 겪은 문제)
@@ -131,14 +162,20 @@ class RobotNode(Node):
             cam = 'ok' if time.monotonic() - self._camera_last < self.camera_stale_sec else 'error'
         return {'camera': cam,
                 'navigation': 'ok' if self.nav._client.server_is_ready() else 'error',
-                'pose_detection': 'unknown',   # Step 4
+                'pose_detection': self._pose_detection_state(),
                 'microphone': 'unknown', 'speaker': 'unknown'}
+
+    def _pose_detection_state(self):
+        if self._person_mono is None:
+            return 'unknown'
+        fresh = time.monotonic() - self._person_mono < self.person_stale_sec
+        return 'ok' if fresh and self.person_obs.get('observation_quality') != 'unavailable' else 'error'
 
     def _send_heartbeat(self):
         pose = self.nav.pose()
         body = self.hb.build(
             mode=self.mode, pose=pose, room=self.rooms.room_of(pose[0], pose[1]) if pose else None,
-            nav_state=self.nav.state, battery=self.battery, modules=self._modules(),
+            nav_state=self.nav.state, battery=self.battery, person=self._person(), modules=self._modules(),
             event_id=self.event_id, command_result=self.cmds.result_to_report())
         self.sender.submit(body)
         if body['seq'] % 30 == 0:

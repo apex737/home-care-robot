@@ -15,6 +15,8 @@ setup(
         ('share/' + package_name + '/worlds', glob('worlds/*.world')),
         ('share/' + package_name + '/config', glob('config/*.yaml')),
         ('share/' + package_name + '/rviz', glob('rviz/*.rviz')),
+        ('share/' + package_name + '/models/mannequin_175', glob('models/mannequin_175/model.*')),
+        ('share/' + package_name + '/models/mannequin_175/meshes', glob('models/mannequin_175/meshes/*.stl')),
         # 맵 파일은 저장 후 colcon build 를 다시 해야 share 에 반영된다
         ('share/' + package_name + '/maps', glob('maps/*.yaml') + glob('maps/*.pgm') + glob('maps/*.png')),
     ],

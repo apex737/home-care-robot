@@ -6,6 +6,8 @@
 TURTLEBOT3_MODEL 환경변수(waffle)를 turtlebot3_gazebo 쪽 launch가 읽는다.
 """
 import os
+import re
+import tempfile
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -16,13 +18,34 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
+# 실물 카메라(OV5647, Pi 에서 640x480 약 5fps 전송, 화각 약 54°)에 시뮬 카메라를 맞춘다.
+# TurtleBot3 waffle 기본 카메라는 1920x1080 30fps 화각 59° → 비전 결과와 gzserver 부하가 실물과 달라짐
+CAMERA = {'width': 640, 'height': 480, 'horizontal_fov': 0.942, 'update_rate': 10}
+
+
+def pi_camera_sdf(src):
+    """waffle model.sdf 의 camera 센서 값만 바꾼 사본 경로 (원본 패키지는 건드리지 않음)."""
+    s = open(src).read()
+    i = s.index('<sensor name="camera"')
+    j = s.index('</sensor>', i)
+    cam = s[i:j]
+    for tag, val in CAMERA.items():
+        cam = re.sub(rf'<{tag}>[^<]*</{tag}>', f'<{tag}>{val}</{tag}>', cam, count=1)
+    out = os.path.join(tempfile.gettempdir(), 'tb3_waffle_picam.sdf')
+    with open(out, 'w') as f:
+        f.write(s[:i] + cam + s[j:])
+    return out
+
+
 def generate_launch_description():
     pkg_home = get_package_share_directory('tb3_home')
     pkg_gazebo_ros = get_package_share_directory('gazebo_ros')
     tb3_gazebo = get_package_share_directory('turtlebot3_gazebo')
     tb3_launch = os.path.join(tb3_gazebo, 'launch')
     model = os.environ.get('TURTLEBOT3_MODEL', 'waffle')
-    robot_sdf = os.path.join(tb3_gazebo, 'models', f'turtlebot3_{model}', 'model.sdf')
+    robot_sdf = pi_camera_sdf(os.path.join(tb3_gazebo, 'models', f'turtlebot3_{model}', 'model.sdf'))
+    # 마네킹 등 우리 모델(model://mannequin_175)을 Gazebo 가 찾도록
+    model_path = os.path.join(pkg_home, 'models') + ':' + os.environ.get('GAZEBO_MODEL_PATH', '')
 
     world = os.path.join(pkg_home, 'worlds', 'home_01.world')
     gui = LaunchConfiguration('gui')
@@ -33,6 +56,7 @@ def generate_launch_description():
         SetEnvironmentVariable('TURTLEBOT3_MODEL', model),
         # 온라인 모델 DB 조회 끄기 (WSL 등에서 시작이 수십 초~무한 대기하는 원인)
         SetEnvironmentVariable('GAZEBO_MODEL_DATABASE_URI', ''),
+        SetEnvironmentVariable('GAZEBO_MODEL_PATH', model_path),
         DeclareLaunchArgument('gui', default_value='true'),
         DeclareLaunchArgument('x_pose', default_value='0.0'),
         DeclareLaunchArgument('y_pose', default_value='0.0'),
