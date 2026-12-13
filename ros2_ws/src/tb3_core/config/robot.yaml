@@ -74,7 +74,7 @@ tb3_robot:
     look_sec: 4.0                          # 한 자리에서 사람을 찾는 시간
     spin_speed: 0.5                        # 360° 탐색 각속도 rad/s
     assess_sec: 3.0                        # 확인 뒤 자세가 바뀐 채 이만큼 → assessment_updated
-    photo_extra_max: 3                     # 추가 각도 사진 최대 (명세)
+    photo_extra_max: 2                     # 시점 바꾸기 최대 자리 수 (12/13 결정 2곳·60초, suspected 이거나 얼굴 사진 없을 때만, 끝나면 가장 잘 보인 자리로 복귀)
     photo_total_sec: 60.0                  # 촬영 전체 상한 (명세)
     photo_first_wait_sec: 6.0              # 첫 자리에서 얼굴 보이는 사진 기다림 (없으면 얼굴 없는 최고 신뢰도 사진)
     photo_spot_wait_sec: 5.0

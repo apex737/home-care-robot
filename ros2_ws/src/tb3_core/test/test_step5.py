@@ -356,7 +356,7 @@ def test_observe_timeout_repositions_then_reports_suspected():
         f.start_observing(t + 5.0)
     d, t = run(f, [(60, unknown, FLOOR)], t0=f.observe_started, cfg=cfg)
     assert d.skill == 'report_emergency' and d.severity == 'suspected'
-    assert d.reason == 'lying_on_floor_activity_unknown'
+    assert d.reason == 'lying_on_floor_unconfirmed(observe_timeout)'
 
 
 def test_observe_timeout_without_lying_dismisses():
@@ -584,3 +584,64 @@ def test_flow_path_b_keeps_report_evidence_when_frame_unclear():
     fl = EmergencyFlow((1.8, -0.5), known_person=True, known_evidence=ev)
     acts = fl.step(0.0, nav_state='idle', obs=NONE, pose=(1.2, -0.2, 0), pick=None)
     assert acts[0][2]['evidence'] == ev
+
+
+# ---------------------------------------------------------------- 12/13 마지막 판단: 시점 누적 증거 → suspected
+def _weak(lying=True):
+    """약한 후보: 확정(0.55) 검출은 없고 후보(0.30) 누움만"""
+    o = obs(detected=False, lying=False, posture='unknown', activity='unknown', conf=0.4)
+    o['candidate'] = True
+    o['cand_lying_ratio'] = 1.0 if lying else 0.0
+    return o
+
+
+def _views(f, cfg, seqs):
+    d = None
+    for i, seq in enumerate(seqs):
+        f.start_observing(i * 100.0)
+        d, _ = run(f, seq, t0=i * 100.0, cfg=cfg)
+        if d.skill != 'reposition':
+            return d, i
+        f.repositions += 1
+    return d, len(seqs)
+
+
+def test_final_call_weak_candidate_two_views_reports_suspected():
+    cfg = PolicyConfig(max_repositions=1)
+    f = Finding(cfg)
+    f.update(obs(), 0.0, FLOOR)
+    d, _ = _views(f, cfg, [[(10.0, _weak(), None)], [(10.0, _weak(), None)]])
+    assert d.skill == 'report_emergency' and d.severity == 'suspected'
+    assert d.reason.startswith('lying_candidate_multi_view')
+
+
+def test_final_call_weak_candidate_one_view_dismisses():
+    # 두 번째 시점에선 아무것도 안 보임 → 한 각도에서만 잡힌 약한 후보 = 물체 오검출일 수 있음 → dismiss
+    cfg = PolicyConfig(max_repositions=1)
+    f = Finding(cfg)
+    f.update(obs(), 0.0, FLOOR)
+    lost = obs(detected=False, lying=False, posture='unknown', conf=0.0)
+    lost['candidate'] = False
+    d, _ = _views(f, cfg, [[(10.0, _weak(), None)], [(10.0, lost, None)]])
+    assert d.skill == 'dismiss' and d.reason == 'person_lost'
+
+
+def test_final_call_strong_first_view_not_cancelled_by_bad_second_view():
+    # 첫 시점: 누움 확정 12.5초(정지는 못 확인 = activity unknown) → 두 번째 시점(머리 쪽)에선 못 잡음
+    # → 누적(OR): 첫 시점 증거가 남아 suspected 신고
+    cfg = PolicyConfig(max_repositions=1, observe_timeout_sec=15.0)   # 정착 2.5초 빼고 확정 12.5초
+    f = Finding(cfg)
+    f.update(obs(), 0.0, FLOOR)
+    lost = obs(detected=False, lying=False, posture='unknown', conf=0.0)
+    lost['candidate'] = False
+    d, _ = _views(f, cfg, [[(20.0, obs(activity='unknown'), FLOOR)], [(10.0, lost, None)]])
+    assert d.skill == 'report_emergency' and d.severity == 'suspected'
+    assert d.reason == 'lying_on_floor_unconfirmed(person_lost)'
+
+
+def test_final_call_furniture_candidates_do_not_count():
+    cfg = PolicyConfig(max_repositions=1)
+    f = Finding(cfg)
+    f.update(obs(), 0.0, ('furniture', None, (1.0, 0.0)))
+    d, _ = _views(f, cfg, [[(10.0, _weak(), None)], [(10.0, _weak(), None)]])
+    assert d.skill == 'dismiss'

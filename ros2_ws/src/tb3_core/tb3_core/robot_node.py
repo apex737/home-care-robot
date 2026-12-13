@@ -136,7 +136,7 @@ class RobotNode(Node):
         p('look_sec', 4.0)                 # 한 자리에서 사람을 찾는 시간
         p('spin_speed', 0.5)               # 360° 탐색 각속도 rad/s
         p('assess_sec', 3.0)               # 확인 뒤 자세가 바뀐 채 이만큼 → assessment_updated
-        p('photo_extra_max', 3)            # 추가 각도 사진 최대 장수
+        p('photo_extra_max', 2)            # 시점 바꾸기 최대 자리 수 (12/13: 2곳·60초, suspected 이거나 얼굴 사진 없을 때만)
         p('photo_total_sec', 60.0)         # 촬영 전체 상한
         p('photo_first_wait_sec', 6.0)     # 첫 자리에서 얼굴 보이는 사진 기다림
         p('photo_spot_wait_sec', 5.0)
@@ -655,7 +655,9 @@ class RobotNode(Node):
             s = f.summary(now)
             self._start_emergency(
                 source='robot_camera', severity=d.severity, target=f.position,
-                evidence={'posture': 'lying', 'surface': s['surface'],
+                # 약한 후보만으로 신고(lying_candidate_multi_view)하면 누움 확정이 없으니 posture unknown
+                evidence={'posture': 'lying' if s['lying_floor_total'] > 0 or s['lying_confirmed'] else 'unknown',
+                          'surface': s['surface'],
                           'activity': 'stationary' if d.severity == 'emergency' else 'unknown',
                           'voice_response': 'unknown'},
                 why=f'{d.reason} still={s["still_sec"]}s')
@@ -761,19 +763,24 @@ class RobotNode(Node):
         now = time.monotonic()
         pose = self.nav.pose()
         o = self._fresh_obs()
-        ground = None
+        ground, zone = None, None
         if o is not None and o.get('detected'):
             gr = self._ground(o, pose)
             if gr is not None:
-                ground = (gr[0], gr[2])
+                ground, zone = (gr[0], gr[2]), gr[1]
+        # 격상 조건: 바닥(누워도 되는 구역 밖) 누움 확정 + 키포인트 정지 + 로봇 정지 (이동·회전 중 영상은 판단 안 함)
+        still_floor_lying = bool(o and o.get('lying_confirmed') and o.get('activity') == 'stationary'
+                                 and ground is not None and ground[0] != 'furniture' and not zone
+                                 and self.nav.state != 'moving' and not self._spinning and not self.robot_moving)
         before = self.flow.phase
-        acts = self.flow.step(now, nav_state=self.nav.state, obs=o, pose=pose, pick=self._pick, ground=ground)
+        acts = self.flow.step(now, nav_state=self.nav.state, obs=o, pose=pose, pick=self._pick, ground=ground,
+                              still_floor_lying=still_floor_lying)
         if self.flow.phase != before:
             self.get_logger().info(f'[응급 {self.event_id}] {before} → {self.flow.phase}')
         self._run_actions(acts, pose)
         if self.photo is not None:
             self._run_actions(self.photo.step(now, nav_state=self.nav.state, frame=self._capture_frame(),
-                                              pick_at=self._pick_at), pose)
+                                              pick_at=self._pick_at, pose=pose, severity=self.severity), pose)
         if self.flow.phase == 'found' and not self._spinning:
             self._face_point(self.flow.person_pos, pose)     # 사람을 화면 가운데에 (영상·사진)
 
@@ -840,8 +847,14 @@ class RobotNode(Node):
                 self.get_logger().info(f'[응급 {self.event_id}] 사람 확인 {self._fmt(a[1])} → 촬영 시작')
             elif kind == 'upload':
                 self._upload(a[1], pose)
+            elif kind == 'upgrade':
+                if self.severity == 'suspected':
+                    # 12/13 결정: 로봇이 바닥 누움 + 10초 정지를 직접 확인 → emergency (관제 경고음)
+                    self.severity = 'emergency'
+                    self.get_logger().warning(f'*** [응급 {self.event_id}] 바닥 누움 + 10초 정지 확인 → emergency 격상')
+                    self._event('assessment_updated', {'evidence': a[1]}, pose)
             elif kind == 'done':
-                self.get_logger().info(f'[응급 {self.event_id}] 촬영 끝: {self.photo.uploaded}장 '
+                self.get_logger().info(f'[응급 {self.event_id}] 촬영·시점 바꾸기 끝: {self.photo.uploaded}장 '
                                        f'(얼굴 {self.photo.face_photos}) reason={self.photo.reason} '
                                        f'막힌 각도 {self.photo.skipped}')
 

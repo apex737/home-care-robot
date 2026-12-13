@@ -24,11 +24,12 @@ def _fr(face=True, conf=0.8):
     return {'jpeg': b'x', 'conf': conf, 'bbox': [10, 20, 300, 200], 'face_ok': face, 'detected': True}
 
 
-def _run(ps, script, pick_at, t0=0.0, dt=0.2):
+def _run(ps, script, pick_at, t0=0.0, dt=0.2, pose=None, severity='suspected'):
     t, acts = t0, []
     for sec, nav, frame in script:
         for _ in range(int(round(sec / dt))):
-            acts += ps.step(t, nav_state=nav, frame=frame, pick_at=pick_at)
+            acts += ps.step(t, nav_state=nav, frame=frame, pick_at=pick_at,
+                            pose=pose() if callable(pose) else pose, severity=severity)
             t += dt
     return acts, t
 
@@ -43,21 +44,21 @@ def _free(person, theta, dists):
     return x, y, math.atan2(person[1] - y, person[0] - x)
 
 
-def test_photo_first_face_immediately_then_three_angles():
+def test_photo_first_face_immediately_then_two_spots():
     ps = PhotoSession((1.0, 0.0), (1.7, 0.0), 0.0)
     acts, t = _run(ps, [(0.2, 'arrived', _fr())], _free)
     assert _kinds(acts) == ['upload', 'go_to']                 # 얼굴 보이면 바로 올리고 다음 각도로
     g = acts[1]
     assert abs(math.hypot(g[1] - 1.0, g[2]) - 0.7) < 1e-6
     assert abs(math.atan2(g[2], g[1] - 1.0) - math.pi / 2) < 1e-6   # 첫 시점(0°) 기준 +90°
-    for _ in range(3):
+    for _ in range(2):
         a, t = _run(ps, [(1.0, 'moving', None), (0.2, 'arrived', None), (1.2, 'arrived', _fr(face=False))],
                     _free, t0=t)
         acts += a
     k = _kinds(acts)
-    assert k.count('upload') == 1 + 3 and k.count('go_to') == 3
+    assert k.count('upload') == 1 + 2 and k.count('go_to') == 2        # 12/13: 시점 바꾸기 최대 2곳
     cd = [a for a in acts if a[0] == 'event'][-1][2]['detail']
-    assert cd == {'total': 4, 'reason': None} and ps.face_photos == 1
+    assert cd == {'total': 3, 'reason': None} and ps.face_photos == 1
     assert ps.phase == 'done'
 
 
@@ -75,7 +76,7 @@ def test_photo_blocked_angles_and_close_fallback():
         if abs(math.sin(theta)) > 0.1:                          # ±90°(±30° 비켜도) 는 0.7·0.5 모두 막힘
             return None
         return _free(person, theta, (dists[-1],))               # 180° 는 근접 0.5
-    ps = PhotoSession((1.0, 0.0), (1.7, 0.0), 0.0)
+    ps = PhotoSession((1.0, 0.0), (1.7, 0.0), 0.0, cfg=PhotoConfig(extra_max=3))
     acts, t = _run(ps, [(0.2, 'arrived', _fr())], pick)
     assert _kinds(acts) == ['upload', 'go_to']
     assert abs(math.hypot(acts[1][1] - 1.0, acts[1][2]) - 0.5) < 1e-6
@@ -94,6 +95,52 @@ def test_photo_time_limit_and_abort():
     ps2 = PhotoSession((1.0, 0.0), (1.7, 0.0), 0.0)
     a = ps2.abort('emergency_ended')
     assert a[0][2]['detail']['reason'] == 'emergency_ended' and ps2.abort('x') == []
+
+
+def test_photo_emergency_with_face_does_not_move():
+    # 이미 emergency 이고 얼굴 사진이 있으면 시점을 바꿀 이유가 없음 (12/13)
+    ps = PhotoSession((1.0, 0.0), (1.7, 0.0), 0.0)
+    acts, _ = _run(ps, [(0.2, 'arrived', _fr())], _free, pose=(1.7, 0.0, math.pi), severity='emergency')
+    assert _kinds(acts) == ['upload', 'capture_done', 'done']
+
+
+def test_photo_returns_to_best_view():
+    # 첫 자리: 얼굴 X conf 0.7 / 둘째 자리: 얼굴 O conf 0.6 / 셋째 자리: 얼굴 X conf 0.95
+    # → 얼굴 보인 자리 우선 → 둘째 자리로 복귀
+    pos = {'p': (1.7, 0.0, math.pi)}
+    ps = PhotoSession((1.0, 0.0), (1.7, 0.0), 0.0)
+    acts, t = _run(ps, [(7.0, 'arrived', _fr(face=False, conf=0.7))], _free, pose=lambda: pos['p'])
+    g1 = [a for a in acts if a[0] == 'go_to'][-1]
+    pos['p'] = (g1[1], g1[2], g1[3])
+    a, t = _run(ps, [(0.2, 'arrived', None), (1.2, 'arrived', _fr(face=True, conf=0.6))], _free, t0=t,
+                pose=lambda: pos['p'])
+    g2 = [x for x in a if x[0] == 'go_to'][-1]
+    second = pos['p']
+    pos['p'] = (g2[1], g2[2], g2[3])
+    a, t = _run(ps, [(0.2, 'arrived', None), (1.2, 'arrived', _fr(face=False, conf=0.95))], _free, t0=t,
+                pose=lambda: pos['p'])
+    k = _kinds(a)
+    i = k.index('capture_done')
+    assert k[i + 1] == 'go_to' and a[i + 1][1:] == second        # 촬영 끝 → 얼굴 보인 둘째 자리로 복귀
+    assert k[-1] == 'done' and ps.phase == 'done'                # (스크립트가 계속 '도착'이라 바로 복귀 완료)
+    assert ps.abort('emergency_ended') == []                   # capture_done 은 이미 보냄
+
+
+def test_flow_upgrade_after_still_floor_lying():
+    from tb3_core.emergency import EmergencyFlow
+    seen = {'detected': True, 'confidence': 0.8, 'posture': 'lying', 'activity': 'stationary', 'frame_conf': 0.8}
+    fl = EmergencyFlow((1.8, -0.5), known_person=True)
+    fl.step(0.0, nav_state='idle', obs=seen, pose=(1.2, -0.2, 0), pick=None, ground=('floor', (1.8, -0.5)))
+    t, ups = 0.2, []
+    for i in range(80):                                           # 16초: 5초째 한 번 끊김 → 다시 10초
+        ok = i != 25
+        ups += [a for a in fl.step(t, nav_state='idle', obs=seen, pose=(1.2, -0.2, 0), pick=None,
+                                   ground=('floor', (1.8, -0.5)), still_floor_lying=ok) if a[0] == 'upgrade']
+        if ups and not hasattr(fl, '_t_up'):
+            fl._t_up = t
+        t += 0.2
+    assert len(ups) == 1 and ups[0][1]['posture'] == 'lying'
+    assert fl._t_up >= 0.2 + 26 * 0.2 + 10.0 - 0.3                # 끊긴 뒤부터 10초
 
 
 def test_streamer_cmd_formats():

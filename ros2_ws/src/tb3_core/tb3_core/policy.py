@@ -27,8 +27,13 @@ LLM 에게 '같은 스킬 목록에서 고르게' 하려면 decide() 만 바꾸�
     서 있음 → dismiss / 사람 놓침 → reposition (최대 횟수 넘으면 dismiss)
     누움이 아닌 상태(sitting/unknown)가 이어짐 → reposition (최대 max_repositions 번) → 그래도 아니면 dismiss
     한 자리 관찰이 observe_timeout_sec 를 넘김(누움인데 정지 여부를 못 정함 등) → reposition
-      → 다시 보기도 다 썼으면: 바닥 누움 확정이 합계 observe_sec 이상이었으면 report_emergency(severity=suspected,
-        '바닥 누움 = 신고' 데모 가정), 아니면 dismiss
+      → 다시 보기도 다 썼으면 아래 '마지막 판단'
+  마지막 판단 (다시 보기를 다 쓰고도 결론이 안 남: 놓침·관찰 시간 초과·누움 아님 지속) — 12/13 결정
+    원칙: 애매하면 suspected 로 알리고 관제가 등급으로 거른다 (신고 누락이 오신고보다 나쁨). 증거는 시점 누적(OR)
+    바닥 누움 확정(0.55)이 시점을 합쳐 suspect_lying_sec 이상 → report_emergency(suspected)
+    약한 누움 후보(0.30)만 → 서로 다른 시점 cand_views_min 곳 이상에서 각각 cand_view_min_sec 이상 잡혔으면 suspected
+      (물체 오검출은 보통 한 각도에서만 잡힘). 아니면 dismiss
+    단 서 있음·누워도 되는 구역·관찰 중 움직임은 지금처럼 dismiss
 """
 import math
 from dataclasses import dataclass
@@ -51,6 +56,9 @@ class PolicyConfig:
     max_jump: float = 0.5          # 관찰 중 사람 위치 추정이 이보다 튀면 무시 (m)
     observe_timeout_sec: float = 30.0  # 한 자리 관찰 상한 (멈춘 뒤부터, 로봇이 미끄러져 대기를 다시 해도 안 늘어남)
     moved_min_sec: float = 1.0     # activity=moving 이 이만큼 이어져야 '움직였다' (한 번 튀는 값 무시)
+    suspect_lying_sec: float = 10.0    # 마지막 판단: 바닥 누움 확정 시점 합계 → suspected (12/13 열린 질문: 값)
+    cand_views_min: int = 2            # 마지막 판단: 약한 후보만 있을 때 필요한 시점 수
+    cand_view_min_sec: float = 1.0     #   … 한 시점에서 후보로 잡힌 최소 시간 (한 프레임 튐 무시)
 
 
 @dataclass
@@ -76,6 +84,7 @@ class Finding:
         self.lying_floor_total = 0.0   # 이 후보에서 '바닥 누움 확정'이었던 시간 합계 (자리를 옮겨도 누적)
         self.first_position = None     # 순찰 중 처음 추정한 사람 위치 (무시 목록용)
         self.view_dirs = []            # 관찰했던 방향들 (사람 → 로봇 각도, rad). 다시 보기는 이와 다른 방향을 고른다
+        self.cand_view_sec = {}        # 시점(=repositions 번호) → 바닥 누움 후보로 잡힌 시간 (약한 증거 누적)
         self.reset_counters()
         self.obs = {}
         self.surface = 'unknown'
@@ -123,6 +132,10 @@ class Finding:
         if self.phase != 'observing' or not self.settled(now):
             return
         o = self.obs
+        floor_ok = self.surface != 'furniture' and not self.zone
+        lying_hint = o.get('lying_confirmed') or (o.get('cand_lying_ratio') or 0.0) >= self.cfg.cand_lying_ratio
+        if o.get('candidate') and lying_hint and floor_ok:
+            self.cand_view_sec[self.repositions] = self.cand_view_sec.get(self.repositions, 0.0) + dt
         if not o.get('detected'):
             if o.get('candidate'):
                 # 후보(conf 0.30 이상)는 보이는데 확정(0.55)이 안 됨 = 이 각도에선 불확실 → 다시 보기 대상
@@ -193,7 +206,17 @@ class Finding:
             'repositions': self.repositions,
             'observe_elapsed': 0.0 if self.observe_started is None else round(now - self.observe_started, 1),
             'lying_floor_total': round(self.lying_floor_total, 1),
+            'cand_floor_views': sum(1 for v in self.cand_view_sec.values() if v >= self.cfg.cand_view_min_sec),
         }
+
+
+def final_call(s, cfg, why):
+    """다시 보기를 다 쓰고도 결론이 안 났을 때: 시점 누적 증거가 있으면 suspected 신고, 없으면 dismiss."""
+    if s.get('lying_floor_total', 0.0) >= cfg.suspect_lying_sec:
+        return Decision('report_emergency', f'lying_on_floor_unconfirmed({why})', severity='suspected')
+    if s.get('cand_floor_views', 0) >= cfg.cand_views_min:
+        return Decision('report_emergency', f'lying_candidate_multi_view({why})', severity='suspected')
+    return Decision('dismiss', why)
 
 
 def decide(s, cfg=None):
@@ -226,7 +249,7 @@ def decide(s, cfg=None):
         # (머리·발이 카메라 쪽 누움은 정면에서 미발견) → 다른 각도에서 다시 보기, 횟수를 넘기면 포기
         if s['repositions'] < cfg.max_repositions:
             return Decision('reposition', 'lost_change_viewpoint')
-        return Decision('dismiss', 'person_lost')
+        return final_call(s, cfg, 'person_lost')
     if s['moved']:
         return Decision('dismiss', 'moved_within_observation')
     floor_lying = s['lying_confirmed'] and s['surface'] != 'furniture' and not s['zone']
@@ -236,9 +259,7 @@ def decide(s, cfg=None):
         # 한 자리에서 너무 오래 결론을 못 냄 (누움은 보이는데 정지 여부 미확인, 검출이 끊김 등) → 시점 바꾸기
         if s['repositions'] < cfg.max_repositions:
             return Decision('reposition', 'observe_timeout_change_viewpoint')
-        if s.get('lying_floor_total', 0.0) >= cfg.observe_sec:
-            return Decision('report_emergency', 'lying_on_floor_activity_unknown', severity='suspected')
-        return Decision('dismiss', 'observe_timeout')
+        return final_call(s, cfg, 'observe_timeout')
     if s['lying_confirmed']:
         if s['surface'] == 'furniture' or s['zone']:
             return Decision('dismiss', 'lying_allowed_zone')
@@ -250,5 +271,5 @@ def decide(s, cfg=None):
     if s['not_lying_sec'] >= cfg.not_lying_sec:
         if s['repositions'] < cfg.max_repositions:
             return Decision('reposition', 'posture_unclear_change_viewpoint')
-        return Decision('dismiss', 'not_lying_after_repositions')
+        return final_call(s, cfg, 'not_lying_after_repositions')
     return Decision('keep_observing', 'waiting_posture')

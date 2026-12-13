@@ -1,4 +1,4 @@
-# Step 5 Gazebo 통합 시험 (WSL): bash tools/sim/step5_sim_run.sh [A,B1,B3,B4,B2]
+# Step 5 Gazebo 통합 시험 (WSL): bash tools/sim/step5_sim_run.sh [B1,B3,B4,B2,A]
 # sim + NAV2 + vision + Mock 서버 + robot_node 를 띄우고 step5_sim_test.py 로 장면을 차례로 시험한 뒤 모두 끈다.
 # 결과·로그: $TB3_SIM_OUT (기본 ~/tb3_sim_out). 시작 전 killgz 로 ROS/Gazebo 를 모두 정리하니 띄워 둔 시뮬이 있으면 먼저 확인
 HERE=$(cd "$(dirname "$0")" && pwd)

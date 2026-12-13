@@ -252,7 +252,7 @@ def scene_b4():
 
 
 if __name__ == '__main__':
-    scenes = sys.argv[1].split(',') if len(sys.argv) > 1 else ['A', 'B1', 'B3', 'B4', 'B2']
+    scenes = sys.argv[1].split(',') if len(sys.argv) > 1 else ['B1', 'B3', 'B4', 'B2', 'A']   # A 는 끝에 (종료 뒤 300초 무시 구역이 침실 마네킹 자리를 덮음)
     ok = wait(lambda: hb() and hb()['mode'] == 'patrol', 120, step=1.0)
     say(f'로봇 순찰 시작 {"OK" if ok else "NG"}')
     for sc in scenes:

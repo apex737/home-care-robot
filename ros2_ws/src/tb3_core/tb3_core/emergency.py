@@ -30,6 +30,7 @@ class EmergencyConfig:
     spin_speed: float = 0.5        # 360° 탐색 각속도 rad/s
     spin_timeout_factor: float = 1.6   # 2π/spin_speed × 이만큼 지나면 회전 끝 (미끄러짐 대비)
     assess_sec: float = 3.0        # 확인 뒤 자세가 바뀐 채 이만큼 이어지면 assessment_updated
+    upgrade_sec: float = 10.0      # 확인 뒤 바닥 누움 + 정지(로봇도 정지)가 이만큼 → ('upgrade',) (suspected → emergency)
 
 
 def evidence_from(obs, surface='unknown'):
@@ -58,15 +59,21 @@ class EmergencyFlow:
         self.person_pos = None
         self.reported = None                 # 마지막으로 보낸 evidence
         self._assess_since = None
-        self.visited = []                    # 사람을 찾아본 자리들 (person_not_found detail)
+        self.visited = []                    # 사람을 찾아본 자리들 (로그용)
+        self.still_lying_sec = 0.0           # 확인 뒤 바닥 누움 + 정지 누적 (격상 판단)
+        self.upgraded = False
+        self._last_t = None
 
     # ------------------------------------------------------------------
-    def step(self, now, *, nav_state, obs, pose, pick, ground=None):
+    def step(self, now, *, nav_state, obs, pose, pick, ground=None, still_floor_lying=False):
         """nav_state: idle/moving/arrived/failed, obs: 비전 관찰 dict, pose: (x, y, yaw) 또는 None,
         pick(target, dist, n, avoid) → 접근점 후보 [(x, y, yaw)] (costmap 상 빈 곳, 가까운 순, avoid 근처 제외),
-        ground: (surface, position) — 이번 관찰의 사람 바닥 투영 (없으면 None)."""
+        ground: (surface, position) — 이번 관찰의 사람 바닥 투영 (없으면 None).
+        still_floor_lying: 이번 tick 에 '바닥(구역 밖) 누움 확정 + activity 정지 + 로봇 정지' 인지 (노드가 계산)."""
         c = self.cfg
         acts = []
+        dt = 0.0 if self._last_t is None else max(0.0, min(now - self._last_t, 1.0))
+        self._last_t = now
         surface, gpos = ground if ground else ('unknown', None)
         if self.phase == 'start':
             if self.known:
@@ -121,6 +128,12 @@ class EmergencyFlow:
 
         if self.phase == 'found':
             self._watch_assessment(now, obs, surface, acts)
+            # 12/13 결정: 로봇이 직접 바닥 누움 + 10초 정지를 확인하면 emergency 로 (경로 A, 경로 B suspected 공통).
+            # 노드는 지금 severity 가 suspected 일 때만 assessment_updated 를 보낸다
+            self.still_lying_sec = self.still_lying_sec + dt if still_floor_lying else 0.0
+            if not self.upgraded and self.still_lying_sec >= c.upgrade_sec:
+                self.upgraded = True
+                acts.append(('upgrade', evidence_from(obs, surface if surface != 'unknown' else 'floor')))
             return acts
         return acts                                       # not_found: 관제 해제(end_emergency) 기다림
 
@@ -196,7 +209,7 @@ class EmergencyFlow:
 # ---------------------------------------------------------------------------------------------------------------
 @dataclass
 class PhotoConfig:
-    extra_max: int = 3             # 추가 각도 사진 최대 장수
+    extra_max: int = 2             # 시점 바꾸기 최대 자리 수 (12/13 결정: 2곳·60초. 명세 추가 사진 최대 3장 안)
     total_sec: float = 60.0        # 촬영 전체 상한 (사람 확인부터)
     first_wait_sec: float = 6.0    # 첫 자리에서 얼굴 보이는 사진을 기다리는 시간
     spot_wait_sec: float = 5.0     # 추가 각도 자리에서 사진을 기다리는 시간
@@ -215,6 +228,9 @@ class PhotoSession:
     첫 유효 사진 = 사람 확정 검출 + 얼굴 키포인트(코·눈·귀). 얼굴이 안 보이는 자세(엎드림, 머리가 반대쪽)면
     첫 자리에서 first_wait_sec 기다린 끝에 얼굴 없는 최고 신뢰도 사진이라도 올린다 (관제가 상황을 볼 수 있게 —
     capture_done 의 face_photos·reason 으로 구분). 추가 각도 자리는 사람만 보이면 찍는다.
+
+    12/13 결정: 시점 바꾸기는 '목적이 있을 때만' — severity 가 suspected 이거나 얼굴 사진이 아직 없을 때. 최대 2곳·60초.
+    끝나면 가장 잘 보인 자리(얼굴 보인 자리 우선, 그중 conf 최고)로 돌아가 영상을 유지한다 (관제가 그 화면으로 판단).
     """
 
     def __init__(self, person, view_from, start, cfg=None):
@@ -231,12 +247,22 @@ class PhotoSession:
         self.skipped = []                  # 갈 수 없었던 각도
         self.angles = list(self.cfg.angles_deg)
         self.reason = None
+        self.best_spot = None              # ((얼굴, conf), (x, y, yaw)) 가장 잘 보인 로봇 자리
+        self.pose = None
+        self.severity = 'suspected'
 
-    def step(self, now, *, nav_state, frame, pick_at):
-        """pick_at(person, theta, dists) → (x, y, yaw) 또는 None (costmap 상 안전한 점이 없음)."""
+    def step(self, now, *, nav_state, frame, pick_at, pose=None, severity='suspected'):
+        """pick_at(person, theta, dists) → (x, y, yaw) 또는 None (costmap 상 안전한 점이 없음).
+        pose: 지금 로봇 자리 (가장 잘 보인 자리 기억용), severity: 지금 사고 등급 (emergency + 얼굴 사진 있으면 안 움직임)."""
         c = self.cfg
         acts = []
+        self.pose, self.severity = pose, severity
         if self.phase == 'done':
+            return acts
+        if self.phase == 'returning':
+            if nav_state in ('arrived', 'failed', 'idle'):
+                self.phase = 'done'
+                acts.append(('done',))
             return acts
         if now - self.start >= c.total_sec:
             if self.phase == 'waiting' or self.phase == 'first':
@@ -246,6 +272,7 @@ class PhotoSession:
             if now - self.spot_start < (0.0 if self.phase == 'first' else c.settle_sec):
                 return acts
             if frame is not None and frame.get('detected'):
+                self._note_spot(frame)
                 # 첫 사진은 얼굴 키포인트가 보여야 유효 (명세). 추가 각도는 사람만 보이면 바로 (시간 상한 60초)
                 if frame.get('face_ok') or self.phase == 'waiting':
                     self._upload(frame, acts)
@@ -266,10 +293,18 @@ class PhotoSession:
         return acts
 
     def abort(self, reason):
-        """응급 종료 등으로 중단 → capture_done 행동 (이미 끝났으면 빈 목록)."""
-        if self.phase == 'done':
+        """응급 종료 등으로 중단 → capture_done 행동 (이미 끝났으면 빈 목록). 복귀 이동은 하지 않는다."""
+        if self.phase in ('done', 'returning'):
+            self.phase = 'done'
             return []
-        return self._finish([], reason)
+        return self._finish([], reason, go_back=False)
+
+    def _note_spot(self, frame):
+        if self.pose is None:
+            return
+        score = (bool(frame.get('face_ok')), frame.get('conf') or 0.0)
+        if self.best_spot is None or score > self.best_spot[0]:
+            self.best_spot = (score, tuple(self.pose))
 
     def _take_best(self, acts):
         if self.best is not None:
@@ -283,6 +318,8 @@ class PhotoSession:
 
     def _next_spot(self, now, acts, pick_at):
         c = self.cfg
+        if self.severity == 'emergency' and self.face_photos > 0:
+            return self._finish(acts, None)          # 이미 확정 + 얼굴 사진 있음 → 움직일 이유 없음
         while self.angles and self.extra_tried < c.extra_max:
             a = self.angles.pop(0)
             self.extra_tried += 1
@@ -299,7 +336,7 @@ class PhotoSession:
             return acts
         return self._finish(acts, None)
 
-    def _finish(self, acts, reason):
+    def _finish(self, acts, reason, go_back=True):
         if reason is None:
             if self.uploaded == 0:
                 reason = 'person_not_visible'
@@ -310,5 +347,11 @@ class PhotoSession:
         self.phase, self.reason = 'done', reason
         # 명세: 실제 장수·실패 사유만 (12/13 합의 메모). 얼굴 사진 수·막힌 각도는 로봇 로그에만
         acts.append(('event', 'capture_done', {'detail': {'total': self.uploaded, 'reason': reason}}))
+        if go_back and self.best_spot is not None and self.pose is not None:
+            bx, by, byaw = self.best_spot[1]
+            if math.hypot(bx - self.pose[0], by - self.pose[1]) > 0.15:
+                self.phase = 'returning'                 # 가장 잘 보인 자리로 돌아가 영상 유지
+                acts.append(('go_to', bx, by, byaw))
+                return acts
         acts.append(('done',))
         return acts

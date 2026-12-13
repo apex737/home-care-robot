@@ -81,6 +81,7 @@ def scene_a6():
     eid = start['event_id']
     alive = check_stream('A6', start)
     done = wait(lambda: ev_of(eid, 'capture_done') or ev_of(eid, 'person_not_found'), 120, step=0.5)
+    wait(lambda: [e for e in ev_of(eid, 'assessment_updated') if e['severity'] == 'emergency'], 30, step=0.5)
     report_flow('A6', eid, m)
     pf = ev_of(eid, 'person_found')
     cd = ev_of(eid, 'capture_done')
@@ -89,11 +90,13 @@ def scene_a6():
         say(f'A6 person_found evidence={pf[0]["evidence"]} target={pf[0]["target"]}')
     if cd:
         say(f'A6 capture_done detail={cd[0]["detail"]}')
+    up = [e for e in ev_of(eid, 'assessment_updated') if e['severity'] == 'emergency']
+    say(f'A6 격상(assessment_updated → emergency): {"있음" if up else "없음"}')
     arrived = ev_of(eid, 'arrived')
     if arrived:
         p = arrived[0]['pose']
         say(f'A6 arrived pose=({p["x"]}, {p["y"]}) 좌표까지 {math.hypot(p["x"] - 1.6, p["y"] + 0.45):.2f}m')
-    RESULT['A6'] = bool(done and pf and pf[0]['evidence'] and cd and cl and arrived
+    RESULT['A6'] = bool(done and pf and pf[0]['evidence'] and cd and cl and arrived and up
                         and cd[0]['detail']['total'] == len(cl) and alive is not False)
     end_emergency('A6')
     delete()
