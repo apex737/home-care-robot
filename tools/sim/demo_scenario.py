@@ -29,6 +29,7 @@ A_FIGURE = ('lying_side', -0.60, 0.60, 0.0)          # 거실 구석 바닥
 A_COORD = (-0.50, 0.50)                              # mmWave 좌표 (사람에서 약 0.14m 어긋남)
 VIDEO_HOLD_SEC = 8.0                                 # 사진이 끝난 뒤 실시간 영상을 보여 주는 시간
 RESULT = {}
+LAST_END = [0.0]                                     # 마지막 해제 시각 (같은 자리 무시 60초, sim_overrides.yaml)
 INTERACTIVE = sys.stdin.isatty()
 
 
@@ -81,6 +82,7 @@ def emergency_part(tag, n0, timeout):
         time.sleep(VIDEO_HOLD_SEC)
     caption('담당자가 관제 화면에서 응급 해제 → end_emergency')
     end_emergency(tag)
+    LAST_END[0] = time.monotonic()
     back = wait(lambda: hb() and hb()['mode'] == 'patrol' and hb()['event_id'] is None, 20)
     seq = [x['type'] for x in ev_of(eid)]
     caption(f'순찰 복귀 {"OK" if back else "NG"}. 이벤트: {" → ".join(seq)}')
@@ -125,6 +127,46 @@ def demo2a():
     time.sleep(3)
 
 
+def wall_gap(x, y):
+    """로봇 중심에서 칸막이 면(x=0.8 ± 0.075)까지 x 거리 (m). 로봇 반지름 0.22 + 여유 → 0.25 미만이면 문틀에 걸침."""
+    return abs(x - 0.8) - 0.075
+
+
+def door():
+    """검증 장면(자동 진행에서 빠짐): 로봇이 거실→침실 문을 지나는 순간 침실 바닥에 인형 →
+    응급 중 로봇이 문틀에 걸쳐 서 있지 않은지 (12/13 '벽에 낀' 연출 수정 확인). 통과 = 칸막이와 0.25m 이상"""
+    caption('검증 · 문틀: 로봇이 문을 지나는 순간 인형을 놓는다')
+    left = 65 - (time.monotonic() - LAST_END[0])
+    if left > 0:
+        say(f'같은 자리 무시 시간이 끝나길 {left:.0f}초 기다림')
+        time.sleep(left)
+    at = wait(lambda: (h := hb()) and h['pose'] and 0.45 <= h['pose']['x'] <= 0.75 and abs(h['pose']['y']) < 0.35
+              and abs(h['pose']['yaw']) < 1.2 and h, 200, step=0.2)
+    if not at:
+        say('door 로봇이 문 앞에 안 옴 NG')
+        RESULT['door'] = False
+        return
+    n0 = len(events())
+    spawn(*B_FIGURE)
+    st = wait(lambda: [e for e in events()[n0:] if e['type'] == 'emergency_started'], 120, step=0.5)
+    time.sleep(3)
+    p = hb()['pose']
+    gap = wall_gap(p['x'], p['y'])
+    caption(f'응급 {"시작" if st else "없음"}, 로봇 ({p["x"]:.2f}, {p["y"]:.2f}) 칸막이까지 {gap:.2f}m')
+    lines = [ln.split('[tb3_robot]: ')[-1] for ln in s5.log_lines() if '[경로 B]' in ln][-4:]
+    for ln in lines:
+        say('   log: ' + ln)
+    ok = bool(st) and gap >= 0.25
+    say(f'door {"OK" if ok else "NG"}')
+    RESULT['door'] = RESULT.get('door', True) and ok
+    if st:
+        end_emergency('door')
+        LAST_END[0] = time.monotonic()
+        wait(lambda: hb() and hb()['mode'] == 'patrol' and hb()['event_id'] is None, 20)
+    delete()
+    time.sleep(3)
+
+
 def main():
     only = sys.argv[1].split(',') if len(sys.argv) > 1 else ['1', '2B', '2A']
     s5.OUT.clear()
@@ -140,11 +182,11 @@ def main():
         say('준비 안 됨: 먼저 bash tools/sim/demo.sh up (다른 터미널에서 돌고 있으면 끝날 때까지 기다림)')
         sys.exit(1)
     say(f'로봇 순찰 중 {"OK" if ok else "NG (demo.sh up 을 먼저)"}')
-    names = {'1': '데모 1 평상시', '2B': '데모 2-B 순찰 중 발견', '2A': '데모 2-A mmWave 좌표'}
+    names = {'1': '데모 1 평상시', '2B': '데모 2-B 순찰 중 발견', '2A': '데모 2-A mmWave 좌표', 'door': '검증 문틀'}
     for i, tag in enumerate(only):
         if i > 0:
             pause(f'다음 장면: {names[tag]}')
-        {'1': demo1, '2B': demo2b, '2A': demo2a}[tag]()
+        {'1': demo1, '2B': demo2b, '2A': demo2a, 'door': door}[tag]()
     say(f'=== 결과 {RESULT}')
     with open(os.path.join(s5.S, 'demo_scenario.txt'), 'w', encoding='utf-8') as f:
         f.write('\n'.join(s5.OUT) + '\n')

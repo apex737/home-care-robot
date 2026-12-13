@@ -645,6 +645,9 @@ class RobotNode(Node):
             if gr is not None and o.get('detected') and o.get('posture') in ('sitting', 'standing'):
                 self.spots.saw_upright(gr[2], now)      # 그 자리에 사람이 앉거나 서 있음 → 다시 누우면 새 낙상
             if gr is not None and self.spots.is_ignored(gr[2], now, lying_sure=bool(o.get('lying_confirmed'))):
+                self.get_logger().info(f'[경로 B] 해제·무시한 자리 {self._fmt(gr[2])} → 신고 안 함 '
+                                       f'(ignore_after_end_sec={self.ignore_after_end_sec:.0f}s)',
+                                       throttle_duration_sec=15.0)
                 return
             if gr is not None and gr[2] is not None and self.rooms.room_of(gr[2][0], gr[2][1]) is None:
                 # 바닥 투영이 방 밖(벽 너머)으로 나옴 = 오검출이거나 투영이 틀림 (12/12: (−0.82, 2.39) 로 17초 헛관찰)
@@ -663,13 +666,16 @@ class RobotNode(Node):
                     return
                 d = type(d)('stop_and_observe', d.reason)       # 접근점이 벽·구역에 걸리면 이 자리에서
             if d.skill == 'stop_and_observe' and pose is not None and f.position is not None:
-                # 지금 자리가 벽·문틀에 붙은 곳(costmap 팽창 영역)이면 거기 서서 관찰하지 않는다 — 응급 내내 그 자리에
-                # 머물러 문틀에 낀 것처럼 보임 (12/13 데모 리허설). 사람 둘레 빈 관찰점으로 옮긴다
+                # 지금 자리가 벽에 붙은 곳(costmap 팽창 영역)이거나 문 통로(몸이 두 방에 걸침)면 거기 서서 관찰하지 않는다 —
+                # 응급 내내 그 자리에 머물러 문틀에 낀 것처럼 보임 (12/13 데모 리허설). 사람 둘레 빈 관찰점으로 옮긴다.
+                # 문 통로 한가운데는 양쪽 문틀에서 멀어 costmap 비용이 0 이라 방 걸침을 따로 본다
                 c = self._cost(pose[0], pose[1])
-                if c is not None and c > self.approach_max_cost:
+                why = (f'좁은 자리(cost {c})' if c is not None and c > self.approach_max_cost
+                       else '문 통로' if self._straddles(pose) else None)
+                if why:
                     cand = [g for g in self._pick(f.position, self.observe_dist, 3) if self._spot_ok(g[0], g[1])]
                     if cand:
-                        self._approach_to_observe(f, cand[0], f'{d.reason}, 좁은 자리(cost {c})', o, now)
+                        self._approach_to_observe(f, cand[0], f'{d.reason}, {why}', o, now)
                         return
             if d.skill == 'stop_and_observe':
                 self.patrol.stop()
@@ -792,6 +798,12 @@ class RobotNode(Node):
             f'[경로 B] {reason}: {o.get("frame_posture")} conf={o.get("frame_conf")} 거리 '
             f'{f.distance:.2f}m 위치={self._fmt(f.position)} → 다가가서 관찰 ({goal[0]:.2f}, {goal[1]:.2f})')
         self._next_reposition_goal(f, now)
+
+    def _straddles(self, pose, r=0.25):
+        """로봇 몸(중심에서 r)이 다른 방이나 벽 밖에 걸치는지 = 문 통로·벽 앞."""
+        r0 = self.rooms.room_of(pose[0], pose[1])
+        return any(self.rooms.room_of(pose[0] + dx, pose[1] + dy) != r0
+                   for dx, dy in ((r, 0), (-r, 0), (0, r), (0, -r)))
 
     def _spot_ok(self, x, y):
         m = self.wall_clearance

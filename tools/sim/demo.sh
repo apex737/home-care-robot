@@ -51,7 +51,8 @@ case "$1" in
     [ -x $HOME/tb3_tools/mediamtx ] && $B start mtx $HOME/tb3_tools/mediamtx $HOME/tb3_tools/mediamtx.yml
     $B start mock python3 -u $HERE/../../mock_server/mock_server.py --quiet 30
     sleep 1
-    $B start robot ros2 launch tb3_core robot.launch.py
+    # sim_overrides: 해제한 자리 무시 60초 (기본 1800초면 같은 자리 재촬영이 30분 동안 안 됨)
+    $B start robot ros2 launch tb3_core robot.launch.py extra_params:=$HERE/sim_overrides.yaml
     echo "준비 완료: Gazebo · RViz · 판정 화면(rqt_image_view) · MediaMTX. 로봇이 거실↔침실 순찰을 시작합니다."
     ;;
   scenario) python3 -u $HERE/demo_scenario.py ${2:-1,2B,2A} ;;
