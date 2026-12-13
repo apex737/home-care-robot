@@ -51,10 +51,29 @@
    실행하므로, 재시작 뒤 `cmd-001` 같은 번호를 다시 쓰면 그 명령을 '이미 실행함'으로 보고 무시한다 (Mock 서버에서 실제로 생김).
 3. **로봇이 끊긴 동안 쌓인 이벤트는 복구 뒤 순서대로 몰려 온다**. 각 이벤트의 `ts` 는 로봇에서 생긴 시각이라 수신 시각과 다를 수
    있다 → 타임라인은 `ts`(또는 message_id 순번)로 정렬. 하루 넘게 못 보낸 항목은 로봇이 포기한다.
-4. **확인 필요(열린 질문)**: 응급 중 로봇 프로세스가 재시작되면 로봇은 순찰(`event_id=null`)로 다시 시작하고, 남은 이벤트는 재전송하지만
-   `emergency_ended` 는 보내지 않는다. 서버 쪽 사고는 열린 채로 남는다 (관제가 `end_emergency` 를 보내면 로봇은
-   `not_in_emergency` 로 실패 응답). 서버는 heartbeat 의 `boot_id` 가 바뀌고 `mode` 가 emergency 가 아니면 "로봇 재시작됨 — 현장 확인 필요"
-   로 표시하는 정도를 제안. 로봇이 재시작 뒤 응급을 이어 갈지는 필수 기능 뒤 설계 결정 때 정한다.
+4. **응급 중 로봇 재시작 → 응급을 이어 간다 (12/13 결정, 구현 예정, 합의 필요)**
+   - 로봇은 진행 중인 응급(event_id, 경로, 목표 좌표, severity, 다음 message 번호)을 로컬 SQLite에 저장한다.
+   - 재시작하면 **같은 `event_id`로 `mode=emergency`** 를 복구한다. heartbeat의 `boot_id`는 새것이고 `event_id`는 그대로다.
+   - 영상 송출을 다시 시작하고, 목표 좌표로 다시 접근한다.
+   - 관제에 `assessment_updated`를 보낸다. detail은 `{"reason": "robot_restarted"}`이다. **이 값은 합의가 필요하다.**
+   - `end_emergency`는 정상 처리하고, `emergency_ended`도 보낸다.
+   - 서버에 부탁할 것:
+     - 같은 `event_id`로 `boot_id`만 바뀐 heartbeat를 "같은 사고의 연속"으로 처리해 달라.
+     - 재시작 사이의 공백(heartbeat 끊김)은 "연결 확인 중/응답 없음" 판정 그대로 표시하면 된다.
+
+## F. 설계 결정에서 새로 생긴 값 (12/13, 아직 안 보냄, 합의 필요)
+근거는 `step/design_decisions.md`의 각 번호 절에 있다. 지금 이벤트 detail은 `capture_done`만 `{total, reason}`이고 나머지는 null이다(B절). 아래 값은 그 규칙을 넓혀야 하므로 합의가 필요하다.
+
+| # | 값 | 어디에 | 뜻 |
+|---|---|---|---|
+| 3 | `person_not_found` detail `reason=too_dark` | events | 어두워 확인 불가. "사람 없음"이 아니다. 영상 송출은 유지 |
+| 3 | `observation_quality=unavailable`, `detected=null` | heartbeat (기존 값) | 영상이 너무 어두워 관찰 불가 |
+| 4 | `capture_done` `reason=privacy_zone` | events | 사진 금지 구역(욕실)이라 사진을 올리지 않음. 실시간 영상은 유지 |
+| 7 | 곁에 있던 다른 사람의 자세(서 있음·앉음·숙임) | `emergency_started` evidence 또는 detail | 쓰러진 사람 곁에 누가 있었음 |
+| 8 | `mode=charging` (기존 값), 이벤트 `battery_low`(새 type 후보) | heartbeat, events | 배터리 하한이라 순찰을 멈추고 충전 구역으로 감 |
+| 10 | `assessment_updated` detail `reason=robot_restarted` | events | 응급 중 재시작 뒤 같은 event_id로 이어 감 (E4) |
+| 12·13·14 | 판단 이유 `lying_on_floor_cannot_get_up`, `repeated_unconfirmed`, `refall_during_rest` | 지금은 로봇 로그에만 | 관제에 보여 줄지 정해야 함 |
+| 16 | VLM 장면 설명 문장 | 이벤트나 필드 미정 | 관제 참고용 상황 설명(확장 기능) |
 
 ## D. 영상 송출 방식 (참고)
 
