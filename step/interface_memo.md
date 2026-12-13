@@ -77,6 +77,18 @@
 | 12 | `emergency_started` evidence `activity=moving` (기존 값) | events | 바닥에 누운 채 움직이는데 60초 동안 못 일어남 → suspected. 예전엔 움직이면 신고하지 않았다 |
 | 16 | VLM 장면 설명 문장 | 이벤트나 필드 미정 | 관제 참고용 상황 설명(확장 기능) |
 
+## G. 컨셉 전환으로 새로 생긴 값 (12/13, 아직 안 보냄, 합의 필요)
+근거는 `step/concept.md`에 있다. 이름은 모두 가칭이다.
+
+| 값 | 어디에 | 뜻 |
+|---|---|---|
+| 명령 `check_resident` (좌표 없음) | heartbeat 응답 명령 | 활동 미감지 알림 → 로봇이 방을 차례로 탐색 |
+| `person_found` evidence `surface=bed`, `activity=moving/stationary` (기존 필드) | events | 침대에서 발견. 정상 판정 이벤트는 만들지 않고 관제가 판단 |
+| `person_not_found` detail `checked_rooms` | events | 거주자 미발견 + 확인한 방 목록 → 관제가 기존 절차로 |
+| heartbeat `docked` (bool, 새 필드) | heartbeat | 독에 정차함. 서버가 이것을 보고 Dobot 적재를 지시 |
+| 명령 `deliver_medication` | heartbeat 응답 명령 | Dobot 적재 완료 뒤 서버가 보냄 → 로봇이 할머니 자리로 출발 |
+| 이벤트 `medication_reminded` / detail `reason=person_not_seen` | events | 복약 알림 전달함 / 사람 미확인으로 전달 못 함 (응급 아님) |
+
 ## D. 영상 송출 방식 (참고)
 
 카메라 → 로봇 노트북 ffmpeg(H.264) → **RTSP** → MediaMTX(로봇 노트북) → **WebRTC** → 관제 브라우저.
