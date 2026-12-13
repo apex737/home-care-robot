@@ -5,6 +5,8 @@
     bash tools/sim/demo.sh scenario 2A # 한 장면만 (1 / 2B / 2A)
 
 화면에 [자막] 줄을 내보낸다 (녹화할 때 그대로 자막·내레이션으로 씀). 마지막에 장면별 통과 여부.
+터미널에서 직접 실행하면 응급 중에 멈춰 Enter 를 기다린다 (관제 담당자의 '해제' 역할). 장면 사이도 Enter.
+입력이 터미널이 아니면(자동 리허설) 기다리지 않고 VIDEO_HOLD_SEC 뒤 해제.
 결과: $TB3_SIM_OUT/demo_scenario.txt
 """
 import importlib.util
@@ -27,6 +29,12 @@ A_FIGURE = ('lying_side', -0.60, 0.60, 0.0)          # 거실 구석 바닥
 A_COORD = (-0.50, 0.50)                              # mmWave 좌표 (사람에서 약 0.14m 어긋남)
 VIDEO_HOLD_SEC = 8.0                                 # 사진이 끝난 뒤 실시간 영상을 보여 주는 시간
 RESULT = {}
+INTERACTIVE = sys.stdin.isatty()
+
+
+def pause(msg):
+    if INTERACTIVE:
+        input(f'\n▶ {msg} [Enter] ')
 
 
 def caption(text):
@@ -55,7 +63,7 @@ def emergency_part(tag, n0, timeout):
     eid, sid = e['event_id'], (e.get('detail') or {}).get('stream_id')
     caption(f'응급 시작 {eid}: source={e["source"]}, severity={e["severity"]} → 관제 화면 알림')
     alive = wait(lambda: stream_alive(sid), 15) if sid else None
-    caption(f'실시간 영상 {"송출 중 (관제에서 WebRTC 로 열기 http://<노트북>:8889/" + sid + ")" if alive else "없음"}')
+    caption(f'실시간 영상 {"송출 중 → 윈도우 브라우저에서 http://localhost:8889/" + sid if alive else "없음"}')
     found = wait(lambda: [x for x in ev_of(eid) if x['type'] in ('person_found', 'person_not_found')], 150, step=0.5)
     if found:
         f = found[0]
@@ -63,7 +71,14 @@ def emergency_part(tag, n0, timeout):
     done = wait(lambda: [x for x in ev_of(eid) if x['type'] == 'capture_done'], 90, step=1.0)
     if done:
         caption(f'현장 사진 전송 끝: {done[0].get("detail")}')
-    time.sleep(VIDEO_HOLD_SEC)
+    if INTERACTIVE:
+        h = hb()
+        say(f'지금 heartbeat: mode={h["mode"]}, event_id={h["event_id"]}, nav_state={h["nav_state"]}, '
+            f'사람 {h["person"]["posture"]}/{h["person"]["activity"]}')
+        say('로그는 다른 WSL 터미널에서: bash tools/sim/demo.sh log')
+        pause('응급 상태 유지 중입니다. 다 봤으면 Enter → 관제 해제(end_emergency)')
+    else:
+        time.sleep(VIDEO_HOLD_SEC)
     caption('담당자가 관제 화면에서 응급 해제 → end_emergency')
     end_emergency(tag)
     back = wait(lambda: hb() and hb()['mode'] == 'patrol' and hb()['event_id'] is None, 20)
@@ -115,7 +130,10 @@ def main():
     s5.OUT.clear()
     ok = wait(lambda: hb() and hb()['mode'] == 'patrol', 120, step=1.0)
     say(f'로봇 순찰 중 {"OK" if ok else "NG (demo.sh up 을 먼저)"}')
-    for tag in only:
+    names = {'1': '데모 1 평상시', '2B': '데모 2-B 순찰 중 발견', '2A': '데모 2-A mmWave 좌표'}
+    for i, tag in enumerate(only):
+        if i > 0:
+            pause(f'다음 장면: {names[tag]}')
         {'1': demo1, '2B': demo2b, '2A': demo2a}[tag]()
     say(f'=== 결과 {RESULT}')
     with open(os.path.join(s5.S, 'demo_scenario.txt'), 'w', encoding='utf-8') as f:
