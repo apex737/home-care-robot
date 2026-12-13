@@ -80,7 +80,10 @@ tb3_robot:
     photo_spot_wait_sec: 5.0
     photo_dists: [0.7, 0.5]                # 추가 각도 자리 거리. 0.7 이 막히면 0.5 (전신 포기하고 근접)
     capture_topic: /vision/capture/compressed
-    capture_keep_dir: ~/tb3_captures/pending   # 업로드 실패 사진 (Step 7 재전송 큐)
+    outbox_db: ~/.tb3/outbox.db           # Step 7: ACK 안 된 이벤트·사진 SQLite 영속 큐 (재시작해도 남아 순서대로 재전송)
+    outbox_max_age_sec: 86400.0            #   … 하루 넘게 못 보낸 항목은 포기
+    capture_retry_window_sec: 30.0         # 사진: 30초 빠른 재시도(422 = event_id 미등록 포함) → 로컬 큐 보관
+    capture_kept_retry_sec: 30.0           #   … 보관 사진 재시도 간격 (이벤트 전송이 다시 되면 즉시)
     stream_enabled: true
     stream_topic: /camera/image_raw        # 시뮬 raw. 실물 Pi: /camera/image_raw/compressed + stream_msg_type compressed
     stream_msg_type: raw

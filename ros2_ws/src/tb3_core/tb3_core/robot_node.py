@@ -45,6 +45,7 @@ from std_msgs.msg import Header, String
 from tb3_core.captures import CaptureUploader
 from tb3_core.emergency import EmergencyConfig, EmergencyFlow, PhotoConfig, PhotoSession
 from tb3_core.events import EventIdGen, EventSender, Incident
+from tb3_core.outbox import Outbox
 from tb3_core.geometry import GroundProjector, approach_candidates, disc_points, point_toward, side_views
 from tb3_core.streamer import Streamer
 from tb3_core.stuck import StallMonitor, rear_clear, rear_min
@@ -142,7 +143,10 @@ class RobotNode(Node):
         p('photo_spot_wait_sec', 5.0)
         p('photo_dists', [0.7, 0.5])       # 추가 각도 자리 거리 (0.7 이 막히면 근접 0.5)
         p('capture_topic', '/vision/capture/compressed')   # 비전 노드가 사람 확정 프레임을 640x480 JPEG 로
-        p('capture_keep_dir', '~/tb3_captures/pending')    # 업로드 실패 사진 보관 (Step 7 재전송)
+        p('outbox_db', '~/.tb3/outbox.db')          # Step 7: ACK 안 된 이벤트·사진 영속 큐 (재시작해도 남음)
+        p('outbox_max_age_sec', 86400.0)            #   … 이보다 오래 못 보낸 항목은 포기 (expired)
+        p('capture_retry_window_sec', 30.0)         # 사진: 이 동안 빠른 재시도 → 이후 로컬 큐 보관
+        p('capture_kept_retry_sec', 30.0)           #   … 보관 사진 재시도 간격 (서버가 다시 응답하면 즉시)
         p('stream_enabled', True)
         p('stream_topic', '/camera/image_raw')             # 실물: /camera/image_raw/compressed + stream_msg_type compressed
         p('stream_msg_type', 'raw')        # raw / compressed
@@ -169,7 +173,14 @@ class RobotNode(Node):
         base = g('server_url').rstrip('/')
         url = base + '/api/robot/heartbeat'
         self.sender = HeartbeatSender(url, token, timeout_sec=g('http_timeout'), logger=self._log_level)
-        self.events = EventSender(base + '/api/robot/events', token, logger=self._log_level)
+        self.outbox = Outbox(g('outbox_db'), max_age_sec=g('outbox_max_age_sec'))
+        if self.outbox.expired:
+            self.get_logger().warning(f'재전송 큐: 오래돼 포기한 항목 {len(self.outbox.expired)}개 {self.outbox.expired[:5]}')
+        left_ev, left_cap = self.outbox.count('event'), self.outbox.count('capture')
+        if left_ev or left_cap:
+            self.get_logger().warning(f'재전송 큐: 이전 실행에서 못 보낸 이벤트 {left_ev}개·사진 {left_cap}장 → 순서대로 재전송')
+        self.events = EventSender(base + '/api/robot/events', token, self.outbox, logger=self._log_level,
+                                  on_link=lambda: getattr(self, 'uploader', None) and self.uploader.wake())
         self.ids = EventIdGen(g('event_id_file'), tz=g('timezone'))
 
         # 경로 B
@@ -228,8 +239,9 @@ class RobotNode(Node):
         self._cap_imgs, self._cap_meta = {}, {}      # 영상 시각 → JPEG / 그 프레임의 검출 정보 (짝 맞춤)
         self._cap_latest = None
         self.create_subscription(CompressedImage, g('capture_topic'), self._on_capture, 10)
-        self.uploader = CaptureUploader(base + '/api/robot/captures', token, self.events.is_acked,
-                                        logger=self._log_level, keep_dir=g('capture_keep_dir'))
+        self.uploader = CaptureUploader(base + '/api/robot/captures', token, self.events.is_acked, self.outbox,
+                                        logger=self._log_level, retry_window_sec=g('capture_retry_window_sec'),
+                                        kept_retry_sec=g('capture_kept_retry_sec'))
         self.tz = ZoneInfo(g('timezone'))
         self.stream_enabled = g('stream_enabled')
         self.stream_topic, self.stream_msg_type = g('stream_topic'), g('stream_msg_type')
@@ -963,6 +975,7 @@ class RobotNode(Node):
             s, ps = self.sender.stats, self.patrol.stats
             self.get_logger().info(
                 f'hb seq={body["seq"]} 전송 ok {s["ok"]} 실패 {s["fail"]} 버림 {s["dropped"]} | '
+                f'큐 이벤트 {self.events.pending()} 사진 {self.uploader.pending()} | '
                 f'mode={self.mode} {self.nav.state} room={body["room"]} | 순찰 도착 {ps["arrived"]} '
                 f'실패 {ps["failed"]} {ps["laps"]}바퀴')
 
@@ -971,6 +984,7 @@ class RobotNode(Node):
         self.uploader.close()
         self.sender.close()
         self.events.close()
+        self.outbox.close()
         super().destroy_node()
 
 

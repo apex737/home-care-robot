@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from tb3_core.outbox import Outbox
 from tb3_core.events import EventIdGen, EventSender, Incident
 from tb3_core.geometry import GroundProjector, point_toward, side_views
 from tb3_core.heartbeat import CommandTracker
@@ -92,7 +93,7 @@ def _ev(i):
 
 def test_sender_retries_5xx_and_keeps_order():
     srv = _Srv([503, 500])
-    s = EventSender(srv.url, 't', timeout_sec=1.0)
+    s = EventSender(srv.url, 't', Outbox(':memory:'), timeout_sec=1.0)
     s.enqueue(_ev(1))
     s.enqueue(_ev(2))
     assert _wait(lambda: s.is_acked('evt-x-02'))
@@ -103,7 +104,7 @@ def test_sender_retries_5xx_and_keeps_order():
 
 def test_sender_drops_409_without_retry():
     srv = _Srv([409])
-    s = EventSender(srv.url, 't', timeout_sec=1.0)
+    s = EventSender(srv.url, 't', Outbox(':memory:'), timeout_sec=1.0)
     s.enqueue(_ev(1))
     s.enqueue(_ev(2))
     assert _wait(lambda: s.is_acked('evt-x-02'))

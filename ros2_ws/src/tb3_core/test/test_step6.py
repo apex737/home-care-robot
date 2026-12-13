@@ -14,6 +14,7 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 from tb3_core.captures import CaptureUploader
+from tb3_core.outbox import Outbox
 from tb3_core.emergency import PhotoConfig, PhotoSession
 from tb3_core.streamer import Streamer
 
@@ -193,8 +194,10 @@ def _wait(cond, sec=5.0):
 def test_upload_waits_for_ack_then_posts(mock, tmp_path):
     m, base = mock
     acked = set()
-    up = CaptureUploader(base + '/api/robot/captures', 'dev-token', acked.__contains__, keep_dir=str(tmp_path))
+    box = Outbox(':memory:')
     eid = 'evt-20261212-0101'
+    box.put('event', f'{eid}-01', '{}')                         # emergency_started 가 아직 큐에 (ACK 전)
+    up = CaptureUploader(base + '/api/robot/captures', 'dev-token', acked.__contains__, box)
     up.enqueue(_meta(eid), _jpeg(), f'{eid}-01')
     time.sleep(0.6)
     assert up.stats['attempts'] == 0                           # emergency_started ACK 전에는 안 올림
@@ -209,13 +212,12 @@ def test_upload_waits_for_ack_then_posts(mock, tmp_path):
 
 def test_upload_422_then_keep_local_and_400_drop(mock, tmp_path):
     m, base = mock
-    up = CaptureUploader(base + '/api/robot/captures', 'dev-token', lambda mid: True, keep_dir=str(tmp_path),
-                         retry_window_sec=1.5)
-    up.enqueue(_meta('evt-20261212-0999', cid='11111111-0000-0000-0000-000000000001'), _jpeg(), None)
-    assert _wait(lambda: up.stats['kept'] == 1, 8.0)           # 모르는 event_id → 422 재시도 → 로컬 보관
-    assert os.path.isfile(tmp_path / '11111111-0000-0000-0000-000000000001.jpg')
-    saved = json.loads((tmp_path / '11111111-0000-0000-0000-000000000001.json').read_text())
-    assert saved['event_id'] == 'evt-20261212-0999'
+    box = Outbox(str(tmp_path / 'outbox.db'))
+    up = CaptureUploader(base + '/api/robot/captures', 'dev-token', lambda mid: True, box, retry_window_sec=1.5)
+    cid = '11111111-0000-0000-0000-000000000001'
+    up.enqueue(_meta('evt-20261212-0999', cid=cid), _jpeg(), None)
+    assert _wait(lambda: up.stats['kept'] == 1, 8.0)           # 모르는 event_id → 422 재시도 → 로컬 큐 보관
+    assert box.is_pending(cid) and json.loads(box.peek('capture', now=1e12).body)['event_id'] == 'evt-20261212-0999'
     up.enqueue(_meta('evt-20261212-0101', seq=2), _jpeg(320, 240), None)   # 크기 위반 → 400, 재시도 안 함
     assert _wait(lambda: up.stats['dropped'] == 1)
     up.close()

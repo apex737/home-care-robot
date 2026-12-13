@@ -5,24 +5,24 @@
     ids = EventIdGen('~/.tb3/event_ids.json')
     inc = Incident(ids.new())                    # evt-20261212-0001
     body = inc.event('emergency_started', source='simulation', ..., robot_id=..., tz=...)
-    sender.enqueue(body)                          # 기다리지 않음. 순서대로 보냄
+    sender = EventSender(url, token, Outbox('~/.tb3/outbox.db'))
+    sender.enqueue(body)                          # 기다리지 않음. SQLite 에 넣고 순서대로 보냄
 
 event_id 는 로봇이 발급한다 (evt-YYYYMMDD-NNNN). 프로세스를 다시 켜도 같은 번호를 또 쓰면 서버가
 '같은 ID 에 다른 내용'(409)으로 거절하므로, 날짜별 마지막 번호를 파일에 남겨 이어서 센다.
 message_id = {event_id}-{nn}, 사고 안에서 01 부터. 같은 message_id 재전송은 서버가 중복 저장하지 않는다.
 
 전송 규칙 (공통 규칙 표)
-  - 200: ACK → 다음 이벤트
+  - 200·201: ACK → 큐에서 지우고 다음 이벤트
   - timeout·연결 실패·422·429·5xx: 일시 실패 → 즉시 3회 재시도 후 backoff(1→2→4…최대 10초)로 계속
+    (큐는 SQLite 라 그동안 프로세스가 죽어도 남고, 다시 켜면 남은 것부터 순서대로 보낸다)
   - 400·401·403·409: 재시도해도 같은 결과 → 기록하고 버림(운영자 확인)
   - 순서 보장: 앞 이벤트가 ACK 될 때까지 뒤 이벤트는 기다린다 (타임라인 순번)
-  - Step 7 에서 SQLite 로컬 큐로 바꿔 프로세스 재시작에도 남게 한다 (지금은 메모리 큐)
+  - 같은 message_id 재전송은 서버가 중복 저장하지 않는다 (ACK 응답이 오는 길에 끊기면 같은 이벤트를 또 보냄)
 """
 import json
 import os
-import queue
 import threading
-import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -103,9 +103,11 @@ class Incident:
 
 
 class EventSender:
-    def __init__(self, url, token, timeout_sec=2.0, logger=None, on_ack=None,
-                 immediate_retries=3, backoff_max=10.0):
+    def __init__(self, url, token, outbox, timeout_sec=2.0, logger=None, on_ack=None,
+                 immediate_retries=3, backoff_max=10.0, on_link=None):
         self.url = url
+        self.box = outbox
+        self.on_link = on_link                # on_link() — 실패하던 전송이 다시 성공함 (사진 큐 깨우기용)
         self.timeout_sec = timeout_sec
         self.log = logger or (lambda level, msg: None)
         self.on_ack = on_ack                  # on_ack(body) — 전송 스레드에서 불림. 가벼운 일만
@@ -113,23 +115,29 @@ class EventSender:
         self.backoff_max = backoff_max
         self._session = requests.Session()
         self._session.headers.update({'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'})
-        self._q = queue.Queue()
+        self._wake = threading.Event()
         self._stop = threading.Event()
-        self.acked = set()                    # ACK 받은 message_id
-        self.stats = {'queued': 0, 'acked': 0, 'dropped': 0, 'attempts': 0, 'pending': 0}
+        self.acked = set()                    # 이번 프로세스에서 ACK 받은 message_id (재시작 전 것은 box.done)
+        self.stats = {'queued': 0, 'acked': 0, 'dropped': 0, 'attempts': 0, 'resent_from_disk': outbox.count('event')}
+        self.link_ok = True
         self._thread = threading.Thread(target=self._run, name='event-sender', daemon=True)
         self._thread.start()
 
     def enqueue(self, body):
         self.stats['queued'] += 1
-        self.stats['pending'] += 1
-        self._q.put(body)
+        self.box.put('event', body['message_id'], json.dumps(body, ensure_ascii=False))
+        self._wake.set()
 
     def is_acked(self, message_id):
-        return message_id in self.acked
+        return message_id in self.acked or self.box.done_status(message_id) == 'acked'
+
+    def pending(self):
+        return self.box.count('event')
 
     def close(self):
         self._stop.set()
+        self._wake.set()
+        self._thread.join(timeout=3.0)
 
     def _post(self, body):
         """→ 'ok' / 'retry' / 'drop', 설명"""
@@ -138,8 +146,8 @@ class EventSender:
             r = self._session.post(self.url, json=body, timeout=self.timeout_sec)
         except requests.RequestException as e:
             return 'retry', type(e).__name__
-        if r.status_code == 200:
-            return 'ok', '200'
+        if r.status_code in (200, 201):
+            return 'ok', str(r.status_code)
         if r.status_code in DROP_CODES:
             return 'drop', f'HTTP {r.status_code} {r.text[:120]}'
         if r.status_code in RETRY_CODES or r.status_code >= 500:
@@ -147,34 +155,47 @@ class EventSender:
         return 'drop', f'HTTP {r.status_code}'
 
     def _run(self):
+        tries, wait = 0, 1.0
+        cur = None
         while not self._stop.is_set():
-            try:
-                body = self._q.get(timeout=0.2)
-            except queue.Empty:
+            row = self.box.peek('event')
+            if row is None:
+                self._wake.wait(0.5)
+                self._wake.clear()
                 continue
-            mid = body['message_id']
-            tries, wait = 0, 1.0
-            while not self._stop.is_set():
-                res, why = self._post(body)
-                tries += 1
-                if res == 'ok':
-                    self.acked.add(mid)
-                    self.stats['acked'] += 1
-                    self.log('info', f'이벤트 ACK {body["type"]} {mid}' + (f' ({tries}회째)' if tries > 1 else ''))
-                    if self.on_ack:
-                        try:
-                            self.on_ack(body)
-                        except Exception as e:  # noqa: BLE001
-                            self.log('warn', f'on_ack 오류: {e}')
-                    break
-                if res == 'drop':
-                    self.stats['dropped'] += 1
-                    self.log('warn', f'이벤트 {mid} 거절, 재시도 안 함: {why}')
-                    break
-                if tries <= self.immediate_retries:
-                    time.sleep(0.3)
-                    continue
-                self.log('warn', f'이벤트 {mid} 전송 실패({why}) → {wait:.0f}초 뒤 재시도')
-                self._stop.wait(wait)
-                wait = min(wait * 2, self.backoff_max)
-            self.stats['pending'] -= 1
+            if row.key != cur:
+                cur, tries, wait = row.key, 0, 1.0
+            body = json.loads(row.body)
+            res, why = self._post(body)
+            tries += 1
+            self.box.tried(row.key)
+            if res == 'ok':
+                self.box.remove(row.key, 'acked')
+                self.acked.add(row.key)
+                self.stats['acked'] += 1
+                self.log('info', f'이벤트 ACK {body["type"]} {row.key}' + (f' ({tries}회째)' if tries > 1 else '')
+                         + (f' [큐 남음 {self.pending()}]' if not self.link_ok else ''))
+                if not self.link_ok:
+                    self.link_ok = True
+                    self.log('info', '이벤트 서버 다시 응답 → 큐에 남은 것 순서대로 전송')
+                    if self.on_link:
+                        self.on_link()
+                if self.on_ack:
+                    try:
+                        self.on_ack(body)
+                    except Exception as e:  # noqa: BLE001
+                        self.log('warn', f'on_ack 오류: {e}')
+                continue
+            if res == 'drop':
+                self.box.remove(row.key, 'dropped')
+                self.stats['dropped'] += 1
+                self.log('warn', f'이벤트 {row.key} 거절, 재시도 안 함: {why}')
+                continue
+            if tries <= self.immediate_retries:
+                self._stop.wait(0.3)
+                continue
+            if self.link_ok:
+                self.link_ok = False
+            self.log('warn', f'이벤트 {row.key} 전송 실패({why}) → {wait:.0f}초 뒤 재시도 [큐 {self.pending()}]')
+            self._stop.wait(wait)
+            wait = min(wait * 2, self.backoff_max)

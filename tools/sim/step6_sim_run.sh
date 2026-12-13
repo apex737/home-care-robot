@@ -7,7 +7,7 @@ B="bash $HERE/bg.sh"
 bash $HERE/../killgz.sh | tail -1
 source /opt/ros/humble/setup.bash; cd ~/ros2_ws && colcon build --symlink-install 2>&1 | tail -1; source install/setup.bash
 export TURTLEBOT3_MODEL=waffle
-rm -f $S/ros_logs/{sim,nav,vision,mock,robot}.log $S/step6_hb.jsonl ~/.tb3/event_ids.json
+rm -f $S/ros_logs/{sim,nav,vision,mock,robot}.log $S/step6_hb.jsonl ~/.tb3/event_ids.json ~/.tb3/outbox.db*
 $B start sim ros2 launch tb3_home sim_home.launch.py gui:=false
 for i in $(seq 1 70); do grep -qE "Spawn status|Spawn service failed" $S/ros_logs/sim.log 2>/dev/null && break; sleep 2; done
 sleep 3

@@ -17,7 +17,14 @@
                        {"command":"end_emergency","event_id":"current"} → 진행 중인 사고 event_id 로 채움
   GET  /mock/events    받은 이벤트 목록 (+ 명령 전달 → emergency_started 수신까지 걸린 시간)
   GET  /mock/captures  받은 사진 meta 목록 (+ JPEG 크기, emergency_started 수신부터 걸린 시간)
-  GET  /mock/status    수신 통계 (seq 누락, 주기, 마지막 heartbeat, 명령 상태)
+  GET  /mock/status    수신 통계 (seq 누락, 주기, 마지막 heartbeat, 명령 상태, 중복 수신 수, 장애 주입 상태)
+  POST /mock/fault     장애 주입 (Step 7 끊김 시험). {"mode":"refuse","sec":30,"paths":["events","captures","heartbeat"]}
+                       refuse   = 응답 없이 연결 끊음 (서버 꺼짐·와이파이 끊김 흉내, 클라이언트는 연결 오류)
+                       503      = 503 응답 (서버 과부하·배포 중)
+                       timeout  = 6초 동안 응답 안 함 (클라이언트 timeout)
+                       ack_lost = 처리(저장)는 하고 응답만 버림 (ACK 가 오다 끊김 → 로봇이 재전송 → 중복 저장 안 하는지)
+                       none     = 해제. sec 가 지나면 저절로 해제. paths 생략 시 /api/robot/* 전부
+  --state-file F       받은 이벤트·사진 기록을 파일에 저장, 다시 켜면 이어서 (서버 재시작 뒤 중복 판정 유지)
 
 서버 판정 흉내: 마지막 수신 후 10초 '연결 확인 중', 30초 '응답 없음' 을 상태 변화 때 한 번씩 출력.
 """
@@ -62,10 +69,72 @@ class State:
         self.current_event = None
         self.capture_log = []    # 받은 사진 meta (+ 검사 결과)
         self.started_at = {}     # event_id → emergency_started 수신 monotonic
+        self.duplicates = {'events': 0, 'captures': 0}   # 같은 message_id·capture_id 재수신 (저장 안 함)
+        self.fault = {'mode': 'none', 'until': 0.0, 'paths': None}
 
 
 S = State()
 ARGS = None
+
+
+def save_state():
+    """S.lock 을 잡은 채로 부른다. --state-file 이 있으면 받은 기록을 원자적으로 저장."""
+    path = getattr(ARGS, 'state_file', None)
+    if not path:
+        return
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump({'event_log': S.event_log, 'capture_log': S.capture_log, 'duplicates': S.duplicates,
+                   'cmd_seq': S.cmd_seq}, f,
+                  ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def load_state(path):
+    if not path or not os.path.isfile(path):
+        return
+    with open(path, encoding='utf-8') as f:
+        st = json.load(f)
+    t = time.monotonic()
+    S.event_log, S.capture_log = st.get('event_log', []), st.get('capture_log', [])
+    S.duplicates = st.get('duplicates', S.duplicates)
+    S.cmd_seq = st.get('cmd_seq', 0)       # command_id 를 이어서 발급 (재시작 뒤 cmd-001 을 또 쓰면 로봇이 '이미 실행함'으로 무시)
+    for rec in S.event_log:
+        b = rec['body']
+        S.by_mid[b['message_id']] = b
+        if b['type'] == 'emergency_started':
+            S.started_at[b['event_id']] = t
+            S.current_event = b['event_id']
+        elif b['type'] == 'emergency_ended' and S.current_event == b['event_id']:
+            S.current_event = None
+    S.events, S.captures = len(S.event_log), len(S.capture_log)
+    log(f'상태 파일 {path}: 이벤트 {S.events}개·사진 {S.captures}장 이어서 (진행 중 사고 {S.current_event})')
+
+
+def active_fault(path):
+    with S.lock:
+        f = S.fault
+        if f['mode'] == 'none':
+            return None
+        if time.monotonic() >= f['until']:
+            log(f'장애 주입 해제 ({f["mode"]} 끝)')
+            S.fault = {'mode': 'none', 'until': 0.0, 'paths': None}
+            return None
+        name = path.rsplit('/', 1)[-1]
+        if f['paths'] and name not in f['paths']:
+            return None
+        return f['mode']
+
+
+def set_fault(req):
+    mode = req.get('mode', 'none')
+    if mode not in ('none', 'refuse', '503', 'timeout', 'ack_lost'):
+        raise ValueError(f'mode={mode}')
+    sec = float(req.get('sec', 30))
+    with S.lock:
+        S.fault = {'mode': mode, 'until': time.monotonic() + sec, 'paths': req.get('paths')}
+    log(f'장애 주입: {mode} {sec:.0f}초 paths={req.get("paths") or "전부"}')
+    return dict(S.fault, sec=sec)
 
 
 def log(msg):
@@ -124,6 +193,9 @@ def handle_event(b):
         old = S.by_mid.get(mid)
         if old is not None:
             if old == b:
+                S.duplicates['events'] += 1
+                save_state()
+                log(f'EVENT 중복 수신 {mid} → 저장 안 함, 같은 성공 응답')
                 return 200, {'ok': True, 'message_id': mid, 'duplicate': True}
             return 409, {'error': 'same message_id, different content'}
         S.by_mid[mid] = b
@@ -143,6 +215,7 @@ def handle_event(b):
         elif b['type'] == 'emergency_ended' and S.current_event == b['event_id']:
             S.current_event = None
         S.event_log.append(rec)
+        save_state()
     ev = b.get('evidence') or {}
     log(f'EVENT {b["type"]} {mid} source={b["source"]} severity={b["severity"]} room={b["room"]} '
         f'target={b["target"]} evidence={ev.get("posture")}/{ev.get("surface")}/{ev.get("activity")}'
@@ -201,12 +274,15 @@ def handle_capture(content_type, raw):
             log(f'422 capture: 모르는 event_id {meta["event_id"]} (emergency_started 보다 먼저 옴)')
             return 422, {'error': 'unknown event_id'}
         if any(c['capture_id'] == meta['capture_id'] for c in S.capture_log):
+            S.duplicates['captures'] += 1
+            save_state()
             return 200, {'ok': True, 'duplicate': True}
         S.captures += 1
         rec = dict(meta, bytes=len(parts['image']), size=list(size),
                    since_started_sec=round(t - S.started_at[meta['event_id']], 2),
                    rx=now().isoformat(timespec='milliseconds'))
         S.capture_log.append(rec)
+        save_state()
     if ARGS.capture_dir:
         d = os.path.join(ARGS.capture_dir, meta['event_id'])
         os.makedirs(d, exist_ok=True)
@@ -298,6 +374,7 @@ def add_command(req):
              'expires_at': (now() + timedelta(seconds=ttl)).isoformat(timespec='seconds'),
              'state': 'pending', 'error': None}
         S.commands.append(c)
+        save_state()
     log(f'명령 등록 {c["command_id"]} {c["command"]} {c["parameters"]} (ttl {ttl:.0f}s)')
     return c
 
@@ -315,6 +392,9 @@ def status():
             'last_heartbeat': S.last_hb,
             'commands': S.commands,
             'events': S.events, 'captures': S.captures, 'current_event': S.current_event,
+            'duplicates': S.duplicates,
+            'fault': {'mode': S.fault['mode'], 'paths': S.fault['paths'],
+                      'left_sec': max(0.0, round(S.fault['until'] - time.monotonic(), 1))},
         }
 
 
@@ -329,6 +409,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def _drop_response(self, code, obj):
+        log(f'장애 주입 ack_lost: {self.path} {code} 응답 버림')
+        self.close_connection = True
 
     def _auth(self):
         if self.headers.get('Authorization') != f'Bearer {ARGS.token}':
@@ -359,8 +443,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, add_command(json.loads(raw)))
             except (ValueError, KeyError) as e:
                 return self._send(400, {'error': str(e)})
+        if self.path == '/mock/fault':
+            try:
+                return self._send(200, set_fault(json.loads(raw or b'{}')))
+            except ValueError as e:
+                return self._send(400, {'error': str(e)})
         if not self.path.startswith('/api/'):
             return self._send(404, {'error': 'not found'})
+        fault = active_fault(self.path)
+        if fault == 'refuse':
+            self.close_connection = True               # 응답 없이 끊음 → 클라이언트 연결 오류
+            return
+        if fault == '503':
+            return self._send(503, {'error': 'fault injected'})
+        if fault == 'timeout':
+            time.sleep(6.0)
+            self.close_connection = True
+            return
+        if fault == 'ack_lost':
+            self._send = self._drop_response            # 처리는 하고 응답만 버림
         if not self._auth():
             return
         if ARGS.delay:
@@ -418,7 +519,9 @@ def main():
     ap.add_argument('--quiet', type=int, default=10, help='heartbeat N개마다 한 줄 (0=전부). 이상·명령은 항상 출력')
     ap.add_argument('--delay', type=float, default=0.0, help='응답 지연(초), 느린 서버 흉내')
     ap.add_argument('--capture-dir', default=None, help='받은 사진·meta 저장 폴더 (event_id 별)')
+    ap.add_argument('--state-file', default=None, help='받은 이벤트·사진 기록 저장·복원 (서버 재시작 시험)')
     ARGS = ap.parse_args()
+    load_state(ARGS.state_file)
     threading.Thread(target=watchdog, daemon=True).start()
     srv = ThreadingHTTPServer((ARGS.host, ARGS.port), Handler)
     log(f'Mock 서버 http://{ARGS.host}:{ARGS.port} (token {ARGS.token})')
