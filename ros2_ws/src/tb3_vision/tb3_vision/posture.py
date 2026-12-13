@@ -20,6 +20,9 @@
     (bbox 대각선으로 정규화)이 moving_thresh 미만이면 stationary (_activity 설명 참고). 로봇이 움직이는 중이면 의미 없음 → 로봇이 정지했을 때만 쓴다(Step 5)
   - observation_quality: unavailable(카메라 영상 없음) / occluded(사람 후보는 있는데 키포인트 부족) / valid
   - detected: 관찰 불가면 None, 유효 관찰에서 미발견이면 False
+  - others_near (내부용, 12/13 설계 결정 7번): 주 대상 곁에 다른 확정 사람이 있음. 창 안 사람 프레임의
+    others_ratio(30%) 이상에서, 다른 사람 박스가 주 대상 박스와 겹치거나 near_ratio×대각선 안으로 가까움.
+    영상 평면 기준이라 멀리 뒤에 선 사람도 겹쳐 보이면 '곁'으로 센다(한계). others_posture 는 곁 사람 자세 다수결
 """
 import math
 from collections import deque
@@ -30,10 +33,17 @@ IDENTITY = list(range(17))
 MIRROR = [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15]
 
 
+def _box_gap(a, b):
+    """두 박스 사이 빈 거리 (px). 겹치면 0."""
+    dx = max(0.0, max(a[0], b[0]) - min(a[2], b[2]))
+    dy = max(0.0, max(a[1], b[1]) - min(a[3], b[3]))
+    return math.hypot(dx, dy)
+
+
 class PostureTracker:
     def __init__(self, window_sec=2.0, lying_ratio=0.7, detect_ratio=0.3, person_conf=0.55, cand_conf=0.30,
                  min_kps=6, activity_sec=1.5, moving_thresh=0.05, stale_sec=2.0, min_frames=4,
-                 min_diag_px=200.0, hfov=0.942):
+                 min_diag_px=200.0, hfov=0.942, near_ratio=0.25, others_ratio=0.3):
         self.window_sec = window_sec
         self.hfov = hfov                      # 카메라 수평 화각 (rad). 회전 보정에 씀
         self.lying_ratio = lying_ratio
@@ -45,6 +55,8 @@ class PostureTracker:
         self.moving_thresh = moving_thresh
         self.min_diag_px = min_diag_px
         self.stale_sec = stale_sec
+        self.near_ratio = near_ratio
+        self.others_ratio = others_ratio
         self.min_frames = min_frames          # 창 안 프레임이 이보다 적으면 확정하지 않음 (입력이 너무 느릴 때)
         self.frames = deque()
         self.first_t = None                   # reset 이후 첫 프레임 시각
@@ -61,7 +73,8 @@ class PostureTracker:
         g = fr.get if isinstance(fr, dict) else (lambda k, d=None: getattr(fr, k, d))
         self.frames.append({'t': t, 'conf': g('conf', 0.0) or 0.0, 'posture': g('frame_posture', 'unknown'),
                             'kps': g('kps', 0) or 0, 'kx': g('kx'), 'kc': g('kc'), 'box': g('box'),
-                            'face_ok': bool(g('face_ok', False)), 'yaw': cam_yaw, 'width': g('width')})
+                            'face_ok': bool(g('face_ok', False)), 'yaw': cam_yaw, 'width': g('width'),
+                            'others': g('others') or []})
         if self.first_t is None:
             self.first_t = t
         self.last_t = t
@@ -74,7 +87,8 @@ class PostureTracker:
                'observation_quality': 'unavailable', 'observed_at': None,
                # 아래는 인터페이스 밖 내부용 (상태기계·디버그)
                'candidate': False, 'lying_ratio': 0.0, 'cand_lying_ratio': 0.0, 'lying_confirmed': False,
-               'face_ok': False, 'box': None, 'frames': 0, 'observed_sec': 0.0}
+               'face_ok': False, 'box': None, 'frames': 0, 'observed_sec': 0.0,
+               'others_near': False, 'others_posture': None}
         if self.last_t is None or now_t - self.last_t > self.stale_sec:
             return out                      # 카메라 영상이 끊김 → 관찰 불가
         win = [f for f in self.frames if f['t'] > self.last_t - self.window_sec]
@@ -115,7 +129,25 @@ class PostureTracker:
                 if votes[best] >= len(dets) / 2:
                     out['posture'] = best
         out['activity'], out['activity_score'] = self._activity(kp_ok)
+        out['others_near'], out['others_posture'] = self._others_near(dets)
         return out
+
+    def _others_near(self, dets):
+        """주 대상 곁에 다른 사람이 있었나 → (bool, 곁 사람 자세 다수결 또는 None)."""
+        near_frames, postures = 0, {}
+        for f in dets:
+            b = f['box']
+            if b is None:
+                continue
+            reach = self.near_ratio * math.hypot(b[2] - b[0], b[3] - b[1])
+            near = [o for o in f['others'] if _box_gap(b, o['box']) <= reach]
+            if near:
+                near_frames += 1
+                for o in near:
+                    postures[o['posture']] = postures.get(o['posture'], 0) + 1
+        if not dets or near_frames < self.others_ratio * len(dets):
+            return False, None
+        return True, max(postures, key=postures.get)
 
     @staticmethod
     def _median_points(frames, kp_ok, perm):

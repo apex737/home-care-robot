@@ -25,7 +25,7 @@ if [ -x $MEDIAMTX ]; then MTX_API=yes $B start mtx $MEDIAMTX $HOME/tb3_tools/med
 rm -rf $S/captures
 $B start mock python3 -u $HERE/../../mock_server/mock_server.py --quiet 30 --log $S/step6_hb.jsonl --capture-dir $S/captures
 sleep 1
-$B start robot ros2 launch tb3_core robot.launch.py
+$B start robot ros2 launch tb3_core robot.launch.py extra_params:=$HERE/sim_overrides.yaml
 python3 -u $HERE/step6_sim_test.py $1
 $B stop robot >/dev/null; $B stop mtx >/dev/null 2>&1; $B stop mock >/dev/null; $B stop vision >/dev/null; $B stop nav >/dev/null; $B stop sim >/dev/null
 bash $HERE/../killgz.sh | tail -1

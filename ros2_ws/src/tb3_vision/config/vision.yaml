@@ -9,7 +9,7 @@ tb3_vision:
     model: ~/tb3_models/yolo26m-pose.pt   # 기본 m (12/12 결정). 정확도 우선: yolo26x-pose.pt
     imgsz: 640
     device: '0'                   # GPU 0, CPU 는 'cpu'
-    rotate: fallback              # off / fallback(원본에서 person_conf 미만이면 ±90° 추가) / always
+    rotate: fallback              # off / fallback(원본에서 확정 누운 사람이 없으면 ±90° 추가) / always
 
     min_conf: 0.10                # 이보다 낮은 박스는 버림 (표시용 하한)
     cand_conf: 0.30               # 후보: 주행 중 '다가가서 다시 볼' 근거

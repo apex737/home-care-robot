@@ -207,3 +207,41 @@ def test_mock_fault_status_reports(mock):
     assert json.dumps(st)                                            # JSON 직렬화 가능
     m.set_fault({'mode': 'none', 'sec': 0})
     assert m.active_fault('/api/robot/heartbeat') is None
+
+
+# ---------------------------------------------------------------- 응급 중 재시작 이어 가기 (12/13 결정 10번)
+def test_incident_state_survives_restart(tmp_path):
+    from tb3_core.incident_store import IncidentStore
+    db = str(tmp_path / 'outbox.db')
+    box = Outbox(db)
+    store = IncidentStore(box, max_resume_sec=3600, clock=lambda: 1000.0)
+    assert store.load() is None
+    snap = {'event_id': 'evt-20261213-0007', 'source': 'simulation', 'severity': 'suspected',
+            'target': [1.6, -0.45], 'nn': 5, 'start_mid': 'evt-20261213-0007-01', 'capture_seq': 2,
+            'photo_done': True, 'started': 900.0}
+    store.save(snap)
+    box.close()
+    box2 = Outbox(db)                                   # 프로세스 재시작
+    plan, got = IncidentStore(box2, clock=lambda: 1000.0).load()
+    assert plan == 'resume' and got == snap
+    IncidentStore(box2).clear()
+    assert IncidentStore(box2).load() is None
+    box2.close()
+
+
+def test_incident_too_old_is_stale():
+    from tb3_core.incident_store import IncidentStore
+    box = Outbox(':memory:')
+    store = IncidentStore(box, max_resume_sec=3600, clock=lambda: 10000.0)
+    store.save({'event_id': 'evt-1', 'started': 10000.0 - 3700})
+    assert store.load()[0] == 'stale'
+
+
+def test_resumed_incident_continues_message_numbers():
+    from tb3_core.events import Incident
+    inc = Incident('evt-20261213-0007', 'simulation', 'tb3-01', 'home-01')
+    inc.nn = 5                                          # 저장된 마지막 번호
+    body = inc.event('assessment_updated', severity='suspected', abnormal_type='fall_suspected',
+                     mode='emergency', pose=(0.0, 0.0, 0.0), room='living',
+                     detail={'reason': 'robot_restarted'})
+    assert body['message_id'] == 'evt-20261213-0007-06'

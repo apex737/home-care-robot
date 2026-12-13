@@ -6,6 +6,8 @@
   D30   응급 중(경로 A) 30초 끊김(Mock 장애 주입 refuse = 와이파이 끊김) → 서버 판정 '연결 확인 중'(10초)·'응답 없음'(30초)
         → 복구 후 이벤트·사진 모두 도착
   RS    응급 중 이벤트·사진 서버가 503 → 로봇 프로세스 재시작 → boot_id 바뀜, 큐에 남은 이벤트·사진 재전송
+        → 같은 event_id 로 응급을 이어 감(assessment_updated robot_restarted, 다시 접근·확인, 사진은 다시 안 찍음)
+        → end_emergency 성공 (12/13 설계 결정 10번. 예전엔 순찰로 돌아가 end_emergency 가 not_in_emergency)
   LOOP  응급 흐름 전체(simulate_mmwave → 접근 → 사람 확인 → 사진 → end_emergency → 순찰 복귀) N회 (기본 10)
 공통 검사: 사고별 message_id 가 -01 부터 빈 번호 없이 이어짐, 서버 event_log 에 같은 message_id 가 두 번 없음
 """
@@ -159,7 +161,7 @@ def scene_d30():
 
 # ---------------------------------------------------------------- RS: 로봇 재시작
 def scene_rs():
-    say('=== RS: 응급 중 서버 503 → 로봇 프로세스 재시작 → 큐 재전송')
+    say('=== RS: 응급 중 서버 503 → 로봇 프로세스 재시작 → 같은 응급 이어 가기')
     spawn('lying_side', 1.6, -0.45, math.pi)
     n0 = len(events())
     boot0 = hb()['boot_id']
@@ -178,41 +180,40 @@ def scene_rs():
     pend = [ln.split('] ', 2)[-1][:100] for ln in s5.log_lines()[m:] if '[큐 ' in ln]
     say(f'RS 로봇 큐에 capture_done 까지 쌓임 {"OK" if queued else "NG"}, 서버 도착 {[e["type"] for e in ev_of(eid)]}'
         f', 로그 예: {pend[-1] if pend else "-"}')
-    delete()                                         # 재시작 뒤 같은 마네킹으로 새 응급이 나지 않게
     shutil.copy(s5.ROBOT_LOG, f'{LOGS}/robot_before_restart.log')
     bg('stop', 'robot')
-    say('RS 로봇 프로세스 종료')
-    bg('start', 'robot', 'ros2', 'launch', 'tb3_core', 'robot.launch.py')
+    say('RS 로봇 프로세스 종료 (마네킹은 그대로)')
+    bg('start', 'robot', 'ros2', 'launch', 'tb3_core', 'robot.launch.py', 'extra_params:=' + os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sim_overrides.yaml'))
     new_boot = wait(lambda: hb() and hb()['boot_id'] != boot0 and hb(), 60, step=1.0)
     say(f'RS 로봇 재시작: boot_id {boot0} → {new_boot and new_boot["boot_id"]} seq={new_boot and new_boot["seq"]} '
         f'mode={new_boot and new_boot["mode"]}')
-    patrol = wait(lambda: hb()['boot_id'] != boot0 and hb()['mode'] == 'patrol' and hb()['event_id'] is None, 60)
-    say(f'RS 재시작 뒤 순찰 복귀 {"OK" if patrol else "NG"}')
-    resend = [ln.split('] ', 2)[-1][:140] for ln in s5.log_lines() if '재전송 큐' in ln]
+    resumed = wait(lambda: hb()['boot_id'] != boot0 and hb()['mode'] == 'emergency' and hb()['event_id'] == eid, 90)
+    say(f'RS 재시작 뒤 같은 응급 {eid} 이어 감 {"OK" if resumed else "NG"}')
+    resend = [ln.split('] ', 2)[-1][:160] for ln in s5.log_lines() if '재전송 큐' in ln or '이어 감' in ln]
     say(f'RS 재시작 로그: {resend}')
     time.sleep(5)
     post('/mock/fault', {'mode': 'none', 'sec': 0})
-    done = wait(lambda: ev_of(eid, 'capture_done'), 60, step=1.0)
+    restarted = wait(lambda: [e for e in ev_of(eid, 'assessment_updated')
+                              if (e.get('detail') or {}).get('reason') == 'robot_restarted'], 60, step=1.0)
+    refound = wait(lambda: len(ev_of(eid, 'person_found')) >= 2, 120, step=1.0)
+    say(f'RS assessment_updated(robot_restarted) {"OK" if restarted else "NG"}, 다시 접근해 person_found '
+        f'{"OK" if refound else "NG"} (person_found {len(ev_of(eid, "person_found"))}개)')
     capsok = wait(lambda: check_caps_quiet(eid), 60, step=1.0)
+    one_done = len(ev_of(eid, 'capture_done')) == 1
+    ended = end_and_wait('RS')
+    fin = wait(lambda: ev_of(eid, 'emergency_ended'), 30, step=1.0)
     ids_ok = check_ids('RS', eid)
     caps_ok = check_caps('RS', eid)
-    r = end_emergency_expect_fail()
-    RESULT['RS'] = bool(queued and new_boot and done and capsok and ids_ok and caps_ok and resend
-                        and patrol)
-    say(f'RS 재시작 뒤 서버의 열린 사고 {get("/mock/status")["current_event"]}, end_emergency → {r} '
-        f'(로봇은 이미 순찰 — 열린 질문)')
+    say(f'RS capture_done 1개(다시 안 찍음) {"OK" if one_done else "NG"}, end_emergency → 순찰 복귀 '
+        f'{"OK" if ended else "NG"}, emergency_ended 도착 {"OK" if fin else "NG"}')
+    RESULT['RS'] = bool(queued and new_boot and resumed and restarted and refound and capsok and one_done
+                        and ended and fin and ids_ok and caps_ok)
+    delete()
 
 
 def check_caps_quiet(eid):
     cd = ev_of(eid, 'capture_done')
     return bool(cd) and cd[0]['detail']['total'] == len(caps(eid))
-
-
-def end_emergency_expect_fail():
-    c = post('/mock/command', {'command': 'end_emergency', 'event_id': 'current', 'ttl': 30})
-    st = wait(lambda: (s5.cmd_state(c['command_id']) or {}).get('state') in ('completed', 'failed') and
-              s5.cmd_state(c['command_id']), 10)
-    return st and (st['state'], st['error'])
 
 
 # ---------------------------------------------------------------- LOOP: 전체 흐름 N회

@@ -91,7 +91,7 @@ class VisionNode(Node):
         self.kp_ok, self.cand_conf, self.person_conf = g('kp_ok'), g('cand_conf'), g('person_conf')
         self.get_logger().info(f'모델 로딩: {g("model")} (imgsz {g("imgsz")}, device {g("device")}, rotate {g("rotate")})')
         self.det = PoseDetector(model=os.path.expanduser(g('model')), imgsz=g('imgsz'), device=g('device'), rotate=g('rotate'),
-                                min_conf=g('min_conf'), person_conf=g('person_conf'), kp_ok=g('kp_ok'),
+                                min_conf=g('min_conf'), person_conf=g('person_conf'), cand_conf=g('cand_conf'), kp_ok=g('kp_ok'),
                                 torso_lying_deg=g('torso_lying_deg'), aspect_lying=g('aspect_lying'),
                                 standing_max_aspect=g('standing_max_aspect'),
                                 standing_min_thigh_deg=g('standing_min_thigh_deg'),
@@ -160,7 +160,7 @@ class VisionNode(Node):
         obs = self.tracker.observation(now, observed_at=datetime.now(self.tz).isoformat(timespec='milliseconds'))
         obs.update(infer_ms=round(fr.infer_ms, 1), frame_conf=round(fr.conf, 3), frame_posture=fr.frame_posture,
                    variant=fr.variant, torso_deg=None if fr.torso_deg is None else round(fr.torso_deg, 1),
-                   image_size=[fr.width, fr.height], frame_box=fr.box, frame_face_ok=bool(fr.face_ok),
+                   image_size=[fr.width, fr.height], frame_box=fr.box, frame_face_ok=bool(fr.face_ok), frame_others=len(fr.others),
                    # 영상이 찍힌 시각(ROS 시간, 시뮬은 sim time) → robot_node 가 그 시각의 로봇 위치로 사람 위치를 계산
                    image_stamp=msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9)
         self.pub.publish(String(data=json.dumps(obs)))

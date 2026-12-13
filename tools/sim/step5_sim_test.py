@@ -3,7 +3,8 @@
 장면
   A   경로 A: simulate_mmwave → emergency_started 2초 이내, 접근 출발, 응급 중 다른 명령 busy_emergency, end_emergency
   B1  침대 위 누움 → 신고 안 함
-  B3  바닥 누움인데 관찰 중 움직임 → 신고 안 함 (moved)
+  B3  바닥 누움인데 계속 움직임(못 일어나 버둥댐) → 약 60초 뒤 suspected (12/13 결정 12번, 예전엔 dismiss)
+  B5  바닥 누움 → 그 자리에서 일어섬(서 있는 마네킹으로 교체) → 자세 회복 dismiss, 신고 없음
   B2  바닥 누움 정지 → emergency_started(robot_camera, evidence) → end_emergency
   B4  머리가 카메라 쪽 누움 → 다시 보기(능동 인지) → 신고
 """
@@ -173,7 +174,7 @@ def scene_b1():
 
 
 def scene_b3():
-    say('=== B3: 바닥 누움 + 관찰 중 움직임 (신고 안 해야 함)')
+    say('=== B3: 바닥 누움 + 계속 움직임 (못 일어남 → 약 60초 뒤 suspected)')
     X, Y, YAW = 1.85, -0.45, math.pi
     spawn('lying_side', X, Y, YAW)
     m, n0 = mark(), len(events())
@@ -186,20 +187,60 @@ def scene_b3():
         delete()
         return
     t0 = time.monotonic()
-    for i in range(14):
+    ev, i = [], 0
+    while time.monotonic() - t0 < 110 and not ev:
+        # 버둥대기: 정지 10초가 이어지지 않게 계속 흔든다
         move('lying_side', X + (0.04 if i % 2 else -0.04), Y + (0.05 if i % 2 else -0.05), YAW + (0.3 if i % 2 else -0.3))
+        i += 1
+        time.sleep(0.4)
+        ev = [e for e in events()[n0:] if e['type'] == 'emergency_started']
     move('lying_side', X, Y, YAW)
-    say(f'B3 관찰 중 마네킹 흔들기 {time.monotonic() - t0:.1f}s')
-    dis = wait(lambda: any('dismiss' in ln or '응급 시작' in ln for ln in log_lines()[m:]), 20, step=0.3)
-    ev = [e for e in events()[n0:] if e['type'] == 'emergency_started']
+    took = time.monotonic() - t0
+    dis = [ln for ln in new_logs(m) if 'dismiss' in ln]
     for ln in new_logs(m):
         say('   log: ' + ln)
-    reason = [ln for ln in new_logs(m) if 'dismiss' in ln]
-    say(f'B3 결과: emergency_started {"있음 NG" if ev else "없음"}, dismiss={reason[-1:]}')
-    RESULT['B3'] = bool(dis) and not ev and any('moved' in r for r in reason)
+    sev = ev[0].get('severity') if ev else None
+    act = (ev[0].get('evidence') or {}).get('activity') if ev else None
+    say(f'B3 결과: 흔들기 {took:.1f}s 뒤 emergency_started={"있음" if ev else "없음 NG"} severity={sev} '
+        f'activity={act} dismiss={dis[-1:]}')
+    RESULT['B3'] = bool(ev) and sev == 'suspected' and not dis and \
+        any('lying_on_floor_cannot_get_up' in ln for ln in new_logs(m))
     if ev:
         end_emergency('B3')
     delete()
+
+
+def scene_b5():
+    say('=== B5: 바닥 누움 → 그 자리에서 일어섬 → 자세 회복 dismiss (신고 없음)')
+    X, Y, YAW = 1.85, -0.45, math.pi
+    # 선 마네킹은 미리 벽 밖에 두었다가 순간 이동 (spawn 은 몇 초 걸려 정지 10초 안에 못 바꿀 수 있음)
+    spawn('standing', 9.0, 9.0, 0.0, name='figure_up')
+    spawn('lying_side', X, Y, YAW)
+    m, n0 = mark(), len(events())
+    watching = wait(lambda: any('lying_watch_stillness' in ln for ln in log_lines()[m:]), 240, step=0.3)
+    if not watching:
+        for ln in new_logs(m):
+            say('   log: ' + ln)
+        say('B5 누움 확정 관찰 단계까지 못 감 NG')
+        RESULT['B5'] = False
+        delete()
+        delete('figure_up')
+        return
+    # 정지 10초가 차기 전에 일어선다: 선 마네킹을 먼저 옮기고 누운 마네킹을 치운다 (사람이 사라지는 틈 없이)
+    move('standing', X, Y, YAW, name='figure_up')
+    move('lying_side', 9.0, -9.0, YAW)
+    say('B5 누운 마네킹 → 선 마네킹으로 교체')
+    done = wait(lambda: any('dismiss' in ln or '응급 시작' in ln for ln in log_lines()[m:]), 30, step=0.3)
+    ev = [e for e in events()[n0:] if e['type'] == 'emergency_started']
+    for ln in new_logs(m):
+        say('   log: ' + ln)
+    rec = any('posture_recovered' in ln for ln in new_logs(m))
+    say(f'B5 결과: emergency_started {"있음 NG" if ev else "없음"}, posture_recovered={rec}')
+    RESULT['B5'] = bool(done) and not ev and rec
+    if ev:
+        end_emergency('B5')
+    delete()
+    delete('figure_up')
 
 
 def scene_b2():
@@ -252,12 +293,14 @@ def scene_b4():
 
 
 if __name__ == '__main__':
-    scenes = sys.argv[1].split(',') if len(sys.argv) > 1 else ['B1', 'B3', 'B4', 'B2', 'A']   # A 는 끝에 (종료 뒤 300초 무시 구역이 침실 마네킹 자리를 덮음)
+    # A 는 끝에 (종료 뒤 무시 구역이 침실 마네킹 자리를 덮음). B5·B3·B2 는 같은 자리
+    # (시뮬은 sim_overrides.yaml 로 종료 뒤 무시 60초. 장면 사이 순찰 한 바퀴면 풀림)
+    scenes = sys.argv[1].split(',') if len(sys.argv) > 1 else ['B1', 'B5', 'B3', 'B4', 'B2', 'A']
     ok = wait(lambda: hb() and hb()['mode'] == 'patrol', 120, step=1.0)
     say(f'로봇 순찰 시작 {"OK" if ok else "NG"}')
     for sc in scenes:
         try:
-            {'A': scene_a, 'B1': scene_b1, 'B3': scene_b3, 'B2': scene_b2, 'B4': scene_b4}[sc]()
+            {'A': scene_a, 'B1': scene_b1, 'B3': scene_b3, 'B2': scene_b2, 'B4': scene_b4, 'B5': scene_b5}[sc]()
         except Exception as ex:  # noqa: BLE001
             say(f'{sc} 예외: {ex!r}')
             RESULT[sc] = False

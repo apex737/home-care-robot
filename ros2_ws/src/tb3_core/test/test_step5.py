@@ -230,11 +230,83 @@ def test_floor_still_10s_reports_after_settle():
     assert 12.3 <= t <= 12.8          # settle 2.5s + 관찰 10s
 
 
-def test_moved_within_10s_dismissed():
+def test_moving_on_floor_is_not_ok_reports_suspected_after_60s():
+    """12/13 결정 12번: 넘어져서 못 일어나 버둥대는 사람 → 움직임은 괜찮음의 증거가 아니다"""
     f = Finding()
     f.start_observing(0.0)
-    d, t = run(f, [(6.0, obs(), FLOOR), (1.0, obs(activity='moving'), FLOOR), (10.0, obs(), FLOOR)])
-    assert d.skill == 'dismiss' and d.reason == 'moved_within_observation'
+    d, t = run(f, [(6.0, obs(), FLOOR), (80.0, obs(activity='moving'), FLOOR)])
+    assert d.skill == 'report_emergency' and d.severity == 'suspected'
+    assert d.reason == 'lying_on_floor_cannot_get_up'
+    assert 62.0 <= t <= 63.0            # settle 2.5s + 바닥 누움 60s
+
+
+def test_struggling_breaks_confirmation_but_still_reports_by_elapsed():
+    """버둥대면 누움 확정이 자주 끊긴다 → 확정 합계가 아니라 처음 본 뒤 지난 시간으로 60초"""
+    f = Finding()
+    f.start_observing(0.0)
+    flick = [(1.0, obs(activity='moving'), FLOOR),
+             (3.0, obs(posture='unknown', lying=False, activity='moving'), FLOOR)] * 25
+    d, t = run(f, [(3.0, obs(), FLOOR)] + flick)
+    assert d.skill == 'report_emergency' and d.reason == 'lying_on_floor_cannot_get_up'
+    assert 62.0 <= t <= 63.0
+    assert f.summary(t)['lying_floor_total'] < 30
+
+
+def test_stillness_must_be_continuous_after_moving():
+    f = Finding()
+    f.start_observing(0.0)
+    # 정지 6초 → 움직임 2초 → 정지: '10초 정지'는 움직임 뒤부터 다시 센다 (합계 아님)
+    d, t = run(f, [(8.0, obs(), FLOOR), (2.0, obs(activity='moving'), FLOOR), (15.0, obs(), FLOOR)])
+    assert d.skill == 'report_emergency' and d.severity == 'emergency' and d.reason == 'lying_on_floor_still'
+    assert t >= 19.7
+
+
+def test_posture_recovery_after_lying_dismisses():
+    f = Finding()
+    f.start_observing(0.0)
+    d, t = run(f, [(6.0, obs(activity='moving'), FLOOR),
+                   (6.0, obs(posture='sitting', lying=False, activity='moving'), FLOOR)])
+    assert d.skill == 'dismiss' and d.reason == 'posture_recovered'
+    assert 8.7 <= t <= 9.3              # 앉음 3초 이어짐
+
+
+def test_standing_up_after_still_lying_is_recovery():
+    f = Finding()
+    f.start_observing(0.0)
+    d, t = run(f, [(6.0, obs(), FLOOR), (6.0, obs(posture='standing', lying=False), FLOOR)])
+    assert d.skill == 'dismiss' and d.reason == 'posture_recovered'
+
+
+def test_sitting_from_start_is_not_recovery():
+    """머리·발 쪽 시점: 처음부터 앉음으로 보이면 회복이 아니라 다시 보기"""
+    f = Finding()
+    f.start_observing(0.0)
+    d, _ = run(f, [(10.0, obs(posture='sitting', lying=False), FLOOR)])
+    assert d.skill == 'reposition'
+
+
+def test_lying_seen_waits_longer_than_normal_timeout():
+    f = Finding()
+    f.start_observing(0.0)
+    unk = obs(posture='unknown', lying=False, activity='moving')
+    # 누움을 본 뒤 자세가 애매(unknown)한 채 움직임 → 30초 상한으로 자리를 뜨지 않고 80초까지 본다
+    d, t = run(f, [(5.0, obs(activity='moving'), FLOOR), (100.0, unk, FLOOR)])
+    assert d.skill == 'report_emergency' and d.reason == 'lying_on_floor_cannot_get_up'   # 60초가 먼저
+    cfg = PolicyConfig(cannot_get_up_sec=1000.0)          # 60초 규칙을 끄면 80초 상한에서 다시 보기
+    f = Finding(cfg)
+    f.start_observing(0.0)
+    d, t = run(f, [(5.0, obs(activity='moving'), FLOOR), (100.0, unk, FLOOR)], cfg=cfg)
+    assert d.skill == 'reposition' and d.reason == 'observe_timeout_change_viewpoint'
+    assert t >= 79.8
+
+
+def test_others_near_recorded_in_summary():
+    f = Finding()
+    f.start_observing(0.0)
+    o = obs(activity='moving')
+    o['others_near'] = True
+    run(f, [(4.0, o, FLOOR)])
+    assert f.summary(4.0)['others_near'] is True
 
 
 def test_lying_in_zone_dismissed_when_observing():
@@ -312,11 +384,12 @@ def test_far_candidate_approaches_first():
     assert decide(f.summary(0.0)).skill == 'stop_and_observe'
 
 
-def test_movement_counts_even_when_lying_not_confirmed():
+def test_movement_after_lying_keeps_watching():
     f = Finding()
     f.start_observing(0.0)
     d, _ = run(f, [(4.0, obs(), FLOOR), (2.0, obs(posture='unknown', lying=False, activity='moving'), FLOOR)])
-    assert d.skill == 'dismiss' and d.reason == 'moved_within_observation'
+    assert d.skill == 'keep_observing' and d.reason == 'lying_seen_watch_recovery'
+    assert f.moved
 
 
 def test_candidate_only_leads_to_reposition_not_lost():

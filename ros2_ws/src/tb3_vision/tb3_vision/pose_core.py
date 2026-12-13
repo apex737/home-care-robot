@@ -7,9 +7,16 @@
   누운 사람은 학습 데이터 대부분이 '선 사람'이라 원본 방향에서는 잘 못 잡는다. 영상을 ±90° 돌리면
   누운 사람이 선 사람처럼 보여서 잡힌다(12/12 마네킹 실측: 50cm 옆으로 누움 0% → m 모델 100%).
   - off:      원본만
-  - fallback: 원본에서 person_conf 미만이면 ±90° 두 장을 더 추론 (기본. 빈 방·누운 사람일 때만 3장)
+  - fallback: 원본에서 '확정 누운 사람'이 없으면 ±90° 두 장을 더 추론 (기본. 원본에서 확정 누움을 찾았을 때만 1장)
   - always:   항상 3장
-  conf 가 가장 높은 결과를 골라 키포인트·박스를 원본 좌표로 되돌린다.
+  세 방향의 검출을 모두 원본 좌표로 되돌려 합치고(같은 사람은 IoU 로 하나만), 아래 '사람 고르기'로 한 명을 고른다.
+
+사람 고르기 (12/13 설계 결정 7번, step/design_decisions.md)
+  예전에는 conf 최고 한 명만 골라서, 서 있는 사람(conf 0.9)이 보이면 회전 추론도 안 하고 바닥에 누운 사람을 버렸다
+  (쓰러진 할머니 곁에서 아이가 흔드는 장면, TV 속 서 있는 사람, 방문 요양보호사).
+  - fallback 회전 조건: 원본에서 '확정(person_conf) + lying' 인 사람이 없으면 회전한다 (서 있는 사람만 있어도 회전)
+  - 주 대상: 누움 후보(lying 이고 conf >= cand_conf)를 conf 와 상관없이 우선, 그중 conf 최고. 없으면 conf 최고
+  - 나머지 확정 사람은 others 로 넘긴다 → PostureTracker 가 '누운 사람 곁에 다른 사람'을 판단
 
 프레임 하나의 자세(frame_posture) — 시간 누적 확정은 posture.py 의 PostureTracker 가 한다
   - lying:    몸통 축(어깨 중심 ↔ 엉덩이 중심)이 수평에서 torso_deg(35°) 이내. 몸통이 안 보이면 bbox W/H > 1.25
@@ -51,6 +58,7 @@ class FrameResult:
     frame_posture: str = 'unknown'
     face_ok: bool = False             # 코 + 눈 1 + 귀 1 (사진 유효 조건, Step 6)
     confs: dict = field(default_factory=dict)   # 방향별 conf
+    others: list = field(default_factory=list)  # 주 대상 말고 확정(person_conf) 사람들 [{conf, box, posture}]
     infer_ms: float = 0.0
     width: int = 0
     height: int = 0
@@ -109,15 +117,38 @@ def classify(kc, kx, box, kp_ok=0.5, torso_lying_deg=35.0, aspect_lying=1.25,
     return posture, torso, thigh, float(aspect), face_ok, int((np.asarray(kc) >= kp_ok).sum())
 
 
+def iou(a, b):
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def select_people(people, cand_conf=0.30, person_conf=0.55, dup_iou=0.5):
+    """여러 방향에서 찾은 사람들(원본 좌표, posture 계산됨) → (주 대상, 나머지 확정 사람 목록).
+    people: [{'conf', 'box', 'posture', ...}]. 같은 사람(IoU >= dup_iou)은 conf 높은 쪽 하나만 남긴다.
+    주 대상은 누움 후보 우선 (서 있는 사람 때문에 바닥에 누운 사람을 버리지 않게)."""
+    kept = []
+    for p in sorted(people, key=lambda p: -p['conf']):
+        if all(iou(p['box'], k['box']) < dup_iou for k in kept):
+            kept.append(p)
+    if not kept:
+        return None, []
+    main = max(kept, key=lambda p: (p['posture'] == 'lying' and p['conf'] >= cand_conf, p['conf']))
+    others = [p for p in kept if p is not main and p['conf'] >= person_conf]
+    return main, others
+
+
 class PoseDetector:
     def __init__(self, model='yolo26m-pose.pt', imgsz=640, device='0', rotate='fallback',
-                 min_conf=0.10, person_conf=0.55, kp_ok=0.5, torso_lying_deg=35.0, aspect_lying=1.25,
+                 min_conf=0.10, person_conf=0.55, cand_conf=0.30, kp_ok=0.5, torso_lying_deg=35.0, aspect_lying=1.25,
                  torso_upright_deg=55.0, thigh_sitting_deg=45.0, standing_max_aspect=0.8,
                  standing_min_thigh_deg=60.0, bend_min_thigh_deg=60.0):
         from ultralytics import YOLO      # 무거운 import 는 여기서 (단위 테스트는 이 클래스 없이 돎)
         self.model = YOLO(model)
         self.imgsz, self.device, self.rotate = imgsz, device, rotate
-        self.min_conf, self.person_conf, self.kp_ok = min_conf, person_conf, kp_ok
+        self.min_conf, self.person_conf, self.cand_conf, self.kp_ok = min_conf, person_conf, cand_conf, kp_ok
         self.cls_args = dict(kp_ok=kp_ok, torso_lying_deg=torso_lying_deg, aspect_lying=aspect_lying,
                              torso_upright_deg=torso_upright_deg, thigh_sitting_deg=thigh_sitting_deg,
                              standing_max_aspect=standing_max_aspect, standing_min_thigh_deg=standing_min_thigh_deg,
@@ -131,40 +162,49 @@ class PoseDetector:
     def _predict(self, imgs):
         return self.model.predict(imgs, imgsz=self.imgsz, conf=self.min_conf, device=self.device, verbose=False)
 
-    @staticmethod
-    def _best(res):
+    def _people(self, res, variant, W, H):
+        """한 방향 추론 결과의 모든 사람 → 원본 좌표로 되돌리고 자세까지 계산한 dict 목록."""
         if res.boxes is None or len(res.boxes) == 0:
-            return None
-        i = int(np.argmax(res.boxes.conf.cpu().numpy()))
-        return (float(res.boxes.conf[i]), res.boxes.xyxy[i].cpu().numpy().reshape(2, 2),
-                res.keypoints.conf[i].cpu().numpy(), res.keypoints.xy[i].cpu().numpy())
+            return []
+        confs = res.boxes.conf.cpu().numpy()
+        boxes = res.boxes.xyxy.cpu().numpy()
+        kcs, kxs = res.keypoints.conf.cpu().numpy(), res.keypoints.xy.cpu().numpy()
+        out = []
+        for i in range(len(confs)):
+            b = unrotate(boxes[i].reshape(2, 2), variant, W, H)
+            box = [float(b[:, 0].min()), float(b[:, 1].min()), float(b[:, 0].max()), float(b[:, 1].max())]
+            kx = unrotate(kxs[i], variant, W, H)
+            posture, torso, thigh, aspect, face_ok, kps = classify(kcs[i], kx, box, **self.cls_args)
+            out.append({'conf': float(confs[i]), 'variant': variant, 'box': box, 'kc': kcs[i], 'kx': kx,
+                        'posture': posture, 'torso': torso, 'thigh': thigh, 'aspect': aspect,
+                        'face_ok': face_ok, 'kps': kps})
+        return out
 
     def infer(self, frame):
         H, W = frame.shape[:2]
         t0 = time.perf_counter()
-        cands = {'orig': self._best(self._predict(frame)[0])}
-        need_rot = self.rotate == 'always' or (
-            self.rotate == 'fallback' and (cands['orig'] is None or cands['orig'][0] < self.person_conf))
+        people = self._people(self._predict(frame)[0], 'orig', W, H)
+        confs = {'orig': max((p['conf'] for p in people), default=0.0)}
+        sure_lying = any(p['conf'] >= self.person_conf and p['posture'] == 'lying' for p in people)
+        need_rot = self.rotate == 'always' or (self.rotate == 'fallback' and not sure_lying)
         if need_rot:
             # 두 장을 한 번에(batch) 넣어 GPU 호출을 줄인다. 회전 영상은 크기가 H×W 로 같아 batch 가능
             rs = self._predict([cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE),
                                 cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)])
-            cands['cw'], cands['ccw'] = self._best(rs[0]), self._best(rs[1])
-        confs = {k: (v[0] if v else 0.0) for k, v in cands.items()}
+            for name, r in (('cw', rs[0]), ('ccw', rs[1])):
+                ps = self._people(r, name, W, H)
+                confs[name] = max((p['conf'] for p in ps), default=0.0)
+                people += ps
         fr = FrameResult(confs={k: round(v, 3) for k, v in confs.items()},
                          infer_ms=(time.perf_counter() - t0) * 1000, width=W, height=H)
-        name = max(confs, key=confs.get)
-        if cands[name] is None:
+        main, others = select_people(people, self.cand_conf, self.person_conf)
+        if main is None:
             return fr
-        conf, box, kc, kx = cands[name]
-        box = unrotate(box, name, W, H)
-        box = [float(box[:, 0].min()), float(box[:, 1].min()), float(box[:, 0].max()), float(box[:, 1].max())]
-        kx = unrotate(kx, name, W, H)
-        posture, torso, thigh, aspect, face_ok, kps = classify(kc, kx, box, **self.cls_args)
-        fr.conf, fr.variant, fr.box = conf, name, box
-        fr.kc, fr.kx = kc.tolist(), kx.tolist()
-        fr.kps, fr.aspect, fr.torso_deg, fr.thigh_deg = kps, aspect, torso, thigh
-        fr.frame_posture, fr.face_ok = posture, face_ok
+        fr.conf, fr.variant, fr.box = main['conf'], main['variant'], main['box']
+        fr.kc, fr.kx = main['kc'].tolist(), main['kx'].tolist()
+        fr.kps, fr.aspect, fr.torso_deg, fr.thigh_deg = main['kps'], main['aspect'], main['torso'], main['thigh']
+        fr.frame_posture, fr.face_ok = main['posture'], main['face_ok']
+        fr.others = [{'conf': round(p['conf'], 3), 'box': p['box'], 'posture': p['posture']} for p in others]
         return fr
 
 

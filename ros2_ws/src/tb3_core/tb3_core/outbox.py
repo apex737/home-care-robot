@@ -10,9 +10,12 @@
   - 한 줄 INSERT/DELETE 가 트랜잭션이라 쓰다 꺼져도 파일이 반쯤 깨지지 않는다
   - 표준 라이브러리(sqlite3)라 설치할 것이 없다
 
+state 표: 큐가 아닌 '재시작해도 남아야 하는 상태' (진행 중인 응급). set_state / get_state / del_state.
+
 done 표: ACK(또는 거절)된 key 를 기억한다. 사진은 'emergency_started 가 ACK 된 뒤' 올려야 하는데,
 재시작 뒤에는 메모리의 ACK 목록이 비어 있으므로 이 표로 확인한다.
 """
+import json
 import os
 import sqlite3
 import threading
@@ -36,6 +39,11 @@ CREATE TABLE IF NOT EXISTS done (
     key TEXT PRIMARY KEY,
     status TEXT NOT NULL,          -- acked / dropped / expired
     at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS state (
+    key TEXT PRIMARY KEY,          -- 'incident': 진행 중인 응급 (12/13 결정 10번, 재시작 뒤 이어 가기)
+    body TEXT NOT NULL,            -- JSON
+    at REAL NOT NULL               -- 마지막으로 쓴 시각 (epoch 초)
 );
 """
 
@@ -138,6 +146,21 @@ class Outbox:
                 self._db.execute('INSERT OR REPLACE INTO done(key, status, at) VALUES (?,?,?)', (k, 'expired', now))
             self._db.execute('DELETE FROM done WHERE at<?', (now - self.done_keep_sec,))
         return old
+
+    def set_state(self, key, body):
+        with self._lock:
+            self._db.execute('INSERT OR REPLACE INTO state(key, body, at) VALUES (?,?,?)',
+                             (key, json.dumps(body, ensure_ascii=False), self.clock()))
+
+    def get_state(self, key):
+        """(dict, 쓴 시각) 또는 None."""
+        with self._lock:
+            r = self._db.execute('SELECT body, at FROM state WHERE key=?', (key,)).fetchone()
+        return (json.loads(r[0]), r[1]) if r else None
+
+    def del_state(self, key):
+        with self._lock:
+            self._db.execute('DELETE FROM state WHERE key=?', (key,))
 
     def close(self):
         with self._lock:

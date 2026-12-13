@@ -279,3 +279,54 @@ def test_activity_real_motion_survives_compensation():
         tr.update(f, t, cam_yaw=yaw)
         t += 0.2
     assert tr.observation(t - 0.2)['activity'] == 'moving'
+
+
+# ---------------------------------------------------------------- 여러 사람 (12/13 설계 결정 7번)
+def test_select_prefers_lying_candidate_over_confident_standing():
+    from tb3_vision.pose_core import select_people
+    stand = {'conf': 0.92, 'box': [300, 50, 360, 300], 'posture': 'standing'}
+    lie = {'conf': 0.42, 'box': [100, 300, 280, 360], 'posture': 'lying'}
+    main, others = select_people([stand, lie])
+    assert main is lie and others == [stand]
+
+
+def test_select_dedups_same_person_from_rotations():
+    from tb3_vision.pose_core import select_people
+    a = {'conf': 0.81, 'box': [100, 300, 280, 360], 'posture': 'lying'}       # 회전 영상에서 찾음
+    b = {'conf': 0.35, 'box': [105, 302, 282, 362], 'posture': 'lying'}       # 원본에서 같은 사람
+    main, others = select_people([b, a])
+    assert main is a and others == []
+
+
+def test_select_without_lying_keeps_highest_conf_and_drops_weak_others():
+    from tb3_vision.pose_core import select_people
+    s1 = {'conf': 0.9, 'box': [0, 0, 50, 200], 'posture': 'standing'}
+    s2 = {'conf': 0.4, 'box': [300, 0, 350, 200], 'posture': 'sitting'}       # 확정 미만 → others 아님
+    main, others = select_people([s2, s1])
+    assert main is s1 and others == []
+    assert select_people([]) == (None, [])
+
+
+def test_others_near_when_someone_beside_lying_person():
+    tr = PostureTracker()
+    lie_box = (100, 300, 280, 360)
+    child = {'conf': 0.85, 'box': [250, 200, 320, 350], 'posture': 'sitting'}   # 누운 사람 박스와 겹침
+    far = {'conf': 0.9, 'box': [560, 20, 620, 250], 'posture': 'standing'}      # 멀리 선 사람
+    t = 0.0
+    for _ in range(15):
+        f = frame(0.8, 'lying', box=lie_box)
+        f['others'] = [child]
+        tr.update(f, t)
+        t += 0.2
+    o = tr.observation(t - 0.2)
+    assert o['others_near'] is True and o['others_posture'] == 'sitting'
+
+    tr = PostureTracker()
+    t = 0.0
+    for _ in range(15):
+        f = frame(0.8, 'lying', box=lie_box)
+        f['others'] = [far]
+        tr.update(f, t)
+        t += 0.2
+    o = tr.observation(t - 0.2)
+    assert o['others_near'] is False and o['others_posture'] is None

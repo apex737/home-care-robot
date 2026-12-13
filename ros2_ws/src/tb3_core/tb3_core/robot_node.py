@@ -53,6 +53,8 @@ from tb3_core.heartbeat import COMPLETED, FAILED, CommandTracker, HeartbeatBuild
 from tb3_core.http_sender import HeartbeatSender
 from tb3_core.patrol import Patrol
 from tb3_core.policy import Finding, PolicyConfig, decide
+from tb3_core.spots import UNCERTAIN_DISMISS, SpotMemory
+from tb3_core.incident_store import IncidentStore
 from tb3_nav.go_to import ARRIVED, GoTo
 from tb3_nav.go_to import FAILED as NAV_FAILED
 from tb3_nav.rooms import RoomMap
@@ -106,7 +108,13 @@ class RobotNode(Node):
         p('wall_clearance', 0.25)          # 다시 보기 지점은 방 경계(벽 중심선)에서 이만큼 안쪽
         p('ignore_radius', 0.6)            # dismiss·응급 종료한 자리 둘레는 한동안 다시 보지 않음
         p('ignore_sec', 60.0)
-        p('ignore_after_end_sec', 300.0)
+        p('ignore_after_end_sec', 1800.0)  # 관제가 닫은 자리 (12/13 결정 13번: 물건이라 판정 → 길게)
+        p('repeat_dismiss_n', 3)           # 같은 자리 '판단 못 하고 지나감'이 이만큼 쌓이면 관제에 suspected
+        p('repeat_dismiss_window_sec', 600.0)
+        p('cannot_get_up_sec', 60.0)       # 바닥 누움 + 움직임 → 이만큼이면 suspected (12/13 결정 12번)
+        p('posture_recover_sec', 3.0)      # 누움을 본 뒤 앉음·서 있음이 이만큼 이어지면 자세 회복
+        p('lying_observe_timeout_sec', 80.0)
+        p('incident_max_resume_sec', 3600.0)   # 응급 중 재시작: 이보다 오래된 응급은 이어 가지 않음 (12/13 결정 10번)
         p('odom_topic', '/odom')
         p('cmd_vel_topic', '/cmd_vel')
         p('still_lin', 0.01)               # 오도메트리 속도가 이 아래면 정지 (m/s, rad/s)
@@ -192,15 +200,19 @@ class RobotNode(Node):
         self.pcfg = PolicyConfig(settle_sec=g('settle_sec'), observe_sec=g('observe_sec'),
                                  observe_timeout_sec=g('observe_timeout_sec'), lost_sec=g('lost_sec'),
                                  not_lying_sec=g('not_lying_sec'), max_repositions=g('max_repositions'),
-                                 moved_min_sec=g('moved_min_sec'), approach_if_farther=g('approach_if_farther'))
+                                 moved_min_sec=g('moved_min_sec'), approach_if_farther=g('approach_if_farther'),
+                                 cannot_get_up_sec=g('cannot_get_up_sec'), recover_sec=g('posture_recover_sec'),
+                                 lying_observe_timeout_sec=g('lying_observe_timeout_sec'))
         self.observe_dist = g('observe_dist')
         self.repo_dists = list(g('reposition_dists'))
         self.repo_angles = [math.radians(a) for a in g('reposition_angles_deg')]
         self.wall_clearance = g('wall_clearance')
         self.ignore_radius, self.ignore_sec = g('ignore_radius'), g('ignore_sec')
         self.ignore_after_end_sec = g('ignore_after_end_sec')
-        self.ignored = []          # [(x, y, until_mono)]
+        self.spots = SpotMemory(radius=self.ignore_radius, repeat_n=g('repeat_dismiss_n'),
+                                repeat_window_sec=g('repeat_dismiss_window_sec'))
         self.finding = None
+        self._others_posture = None
         self._repo_goals = []
         self._last_decision = None
         self._emerg_nav_reported = None
@@ -231,6 +243,8 @@ class RobotNode(Node):
         self.photo = None                # PhotoSession (사람 확인 뒤)
         self.start_mid = None            # emergency_started message_id (사진은 이것이 ACK 된 뒤)
         self.capture_seq = 0
+        self.photo_done = False          # 이 사고의 capture_done 을 보냄 (재시작 뒤 다시 찍지 않게)
+        self._incident_started = None    # 사고 시작 시각 (epoch 초, 저장용)
         self._spinning = False
         self._costmap = None
         self.create_subscription(OccupancyGrid, g('costmap_topic'), self._on_costmap,
@@ -279,6 +293,12 @@ class RobotNode(Node):
         self.create_timer(g('heartbeat_period'), self._send_heartbeat,
                           clock=Clock(clock_type=ClockType.STEADY_TIME))
         self._autostart = g('autostart_patrol')
+        # 응급 중 재시작이었나 (12/13 결정 10번): 저장된 응급이 있으면 NAV2 가 준비된 뒤 이어 간다
+        self.incident_store = IncidentStore(self.outbox, max_resume_sec=g('incident_max_resume_sec'))
+        self._resume_plan = self.incident_store.load()
+        if self._resume_plan:
+            self.get_logger().warning(f'저장된 응급 {self._resume_plan[1]["event_id"]} 있음 ({self._resume_plan[0]}) '
+                                      f'→ NAV2 준비되면 처리')
         self._started_mono = time.monotonic()
         self.get_logger().info(f'boot_id={self.hb.boot_id} → {url} (주기 {g("heartbeat_period")}s)')
 
@@ -455,6 +475,9 @@ class RobotNode(Node):
             self._recovery_tick(now)
             self._poll_commands()
             return
+        if self._resume_plan and nav_ok and self.nav.pose() is not None:
+            plan, self._resume_plan = self._resume_plan, None
+            self._resume_incident(*plan)
         if self.mode in ('idle', 'error') and self._autostart and nav_ok and self.nav.pose() is not None:
             if self.error_reason in ('stuck', 'nav_failed_repeatedly'):
                 if now >= self._error_retry_at:
@@ -580,15 +603,8 @@ class RobotNode(Node):
         r['resume']()
 
     # ------------------------------------------------------------------ 경로 B: 순찰 중 발견
-    def _is_ignored(self, pos, now):
-        self.ignored = [(x, y, u) for x, y, u in self.ignored if u > now]
-        if pos is None:
-            return False
-        return any(math.hypot(pos[0] - x, pos[1] - y) <= self.ignore_radius for x, y, _ in self.ignored)
-
-    def _ignore(self, pos, sec):
-        if pos is not None:
-            self.ignored.append((pos[0], pos[1], time.monotonic() + sec))
+    def _ignore(self, pos, sec, kind='dismiss'):
+        self.spots.ignore(pos, sec, time.monotonic(), kind)
 
     def _path_b(self):
         now = time.monotonic()
@@ -598,7 +614,9 @@ class RobotNode(Node):
             if o is None:
                 return
             gr = self._ground(o, pose)
-            if gr is not None and self._is_ignored(gr[2], now):
+            if gr is not None and o.get('detected') and o.get('posture') in ('sitting', 'standing'):
+                self.spots.saw_upright(gr[2], now)      # 그 자리에 사람이 앉거나 서 있음 → 다시 누우면 새 낙상
+            if gr is not None and self.spots.is_ignored(gr[2], now, lying_sure=bool(o.get('lying_confirmed'))):
                 return
             if gr is not None and gr[2] is not None and self.rooms.room_of(gr[2][0], gr[2][1]) is None:
                 # 바닥 투영이 방 밖(벽 너머)으로 나옴 = 오검출이거나 투영이 틀림 (12/12: (−0.82, 2.39) 로 17초 헛관찰)
@@ -659,18 +677,32 @@ class RobotNode(Node):
             self.get_logger().info(f'[경로 B] 관찰 중 로봇 움직임 v={v:.3f} w={w:.3f} nav={self.nav.state} → 대기 다시',
                                    throttle_duration_sec=1.0)
         f.update(o or {}, now, self._ground(o, pose) if o else None)
+        if o and o.get('others_near'):
+            self._others_posture = o.get('others_posture')
         d = decide(f.summary(now), self.pcfg)
         if (d.skill, d.reason) != self._last_decision:
             self._last_decision = (d.skill, d.reason)
             self.get_logger().info(f'[정책] {d.skill} ({d.reason}) {self._summary_line(f.summary(now))}')
+        if d.skill == 'dismiss' and d.reason in UNCERTAIN_DISMISS:
+            # 같은 자리에서 판단 못 하고 지나간 게 반복되면 관제에 넘긴다 (12/13 결정 13번)
+            spot = f.position or f.first_position
+            n = self.spots.note_dismiss(spot, now)
+            self.get_logger().info(f'[경로 B] {self._fmt(spot)} 판단 못 함({d.reason}) {n}번째')
+            if self.spots.repeated(n):
+                self.spots.forget_dismisses(spot)
+                d = type(d)('report_emergency', f'repeated_unconfirmed({d.reason}, {n}회)', severity='suspected')
         if d.skill == 'report_emergency':
             s = f.summary(now)
+            if s['others_near']:
+                # 곁 사람 정보는 합의 전이라 로그에만 (interface_memo F절 7번)
+                self.get_logger().warning(f'[경로 B] 누운 사람 곁에 다른 사람 있음 (자세 {self._others_posture})')
             self._start_emergency(
-                source='robot_camera', severity=d.severity, target=f.position,
+                source='robot_camera', severity=d.severity, target=f.position or f.first_position,
                 # 약한 후보만으로 신고(lying_candidate_multi_view)하면 누움 확정이 없으니 posture unknown
                 evidence={'posture': 'lying' if s['lying_floor_total'] > 0 or s['lying_confirmed'] else 'unknown',
                           'surface': s['surface'],
-                          'activity': 'stationary' if d.severity == 'emergency' else 'unknown',
+                          'activity': ('stationary' if d.severity == 'emergency' else
+                                       'moving' if d.reason == 'lying_on_floor_cannot_get_up' else 'unknown'),
                           'voice_response': 'unknown'},
                 why=f'{d.reason} still={s["still_sec"]}s')
         elif d.skill == 'dismiss':
@@ -734,7 +766,9 @@ class RobotNode(Node):
     @staticmethod
     def _summary_line(s):
         return (f'posture={s["posture"]} lying={s["lying_confirmed"]} act={s["activity"]} surface={s["surface"]} '
-                f'zone={s["zone"]} still={s["still_sec"]}s not_lying={s["not_lying_sec"]}s repos={s["repositions"]}')
+                f'zone={s["zone"]} still={s["still_sec"]}s not_lying={s["not_lying_sec"]}s repos={s["repositions"]} '
+                f'moved={s["moved"]} floor_lying={s["lying_floor_total"]}s/{s["floor_lying_elapsed"]}s upright={s["upright_sec"]}s '
+                f'others={s["others_near"]}')
 
     # ------------------------------------------------------------------ 응급
     def _start_emergency(self, source, severity, target, evidence, why):
@@ -747,27 +781,80 @@ class RobotNode(Node):
         self.severity = severity
         pose = self.nav.pose()
         # 영상: 경로 이름 = event_id. ffmpeg 가 없으면 stream_id 를 싣지 않는다 (관제가 빈 화면을 열지 않게)
-        streaming = self.stream_enabled and self.streamer.start(self.event_id)
+        streaming = self._start_stream()
         body = self.incident.event(
             'emergency_started', severity=severity, abnormal_type='fall_suspected', mode='emergency',
             pose=pose, room=self.rooms.room_of(pose[0], pose[1]) if pose else None,
             target=target, evidence=evidence, detail={'stream_id': self.event_id} if streaming else None)
         self.events.enqueue(body)             # 사진·영상 준비를 기다리지 않고 즉시
         self.start_mid = body['message_id']
-        if streaming:
-            typ = CompressedImage if self.stream_msg_type == 'compressed' else Image
-            self._stream_sub = self.create_subscription(typ, self.stream_topic, self._on_stream_image,
-                                                        qos_profile_sensor_data)
         self._emerg_nav_reported = None
         self._last_target = target
         # 경로 B 는 이미 사람을 보고 있음 → 바로 person_found. 경로 A 는 좌표 둘레 접근점부터
         self.flow = EmergencyFlow(target, known_person=(source == 'robot_camera'), cfg=self.ecfg,
                                   known_evidence=evidence)
         self.photo, self.capture_seq, self._spinning = None, 0, False
+        self.photo_done, self._incident_started = False, time.time()
+        self._save_incident()
         self.get_logger().warning(f'*** 응급 시작 {self.event_id} source={source} severity={severity} '
                                   f'target={self._fmt(target)} ({why}) — 이벤트 대기열까지 '
                                   f'{(time.monotonic() - t0) * 1000:.0f}ms')
         return body
+
+    def _start_stream(self):
+        if not (self.stream_enabled and self.streamer.start(self.event_id)):
+            return False
+        if self._stream_sub is None:
+            typ = CompressedImage if self.stream_msg_type == 'compressed' else Image
+            self._stream_sub = self.create_subscription(typ, self.stream_topic, self._on_stream_image,
+                                                        qos_profile_sensor_data)
+        return True
+
+    # ------------------------------------------------------------------ 응급 중 재시작 (12/13 결정 10번)
+    def _save_incident(self):
+        if self.incident is None:
+            return
+        t = self._last_target
+        self.incident_store.save({
+            'event_id': self.event_id, 'source': self.incident.source, 'severity': self.severity,
+            'target': None if t is None else [float(t[0]), float(t[1])], 'nn': self.incident.nn,
+            'start_mid': self.start_mid, 'capture_seq': self.capture_seq, 'photo_done': self.photo_done,
+            'started': self._incident_started})
+
+    def _resume_incident(self, plan, snap):
+        inc = Incident(snap['event_id'], snap['source'], self.robot_id, self.map_id, tz=self.tz_name)
+        inc.nn = int(snap.get('nn') or 0)
+        pose = self.nav.pose()
+        room = self.rooms.room_of(pose[0], pose[1]) if pose else None
+        target = tuple(snap['target']) if snap.get('target') else None
+        if plan == 'stale' or target is None:
+            # 너무 오래된 응급(또는 목표 좌표 없음)은 이어 가지 않는다 → 그 사실을 알리고 닫는다 (합의 메모 F절)
+            body = inc.event('emergency_ended', severity=snap.get('severity') or 'suspected',
+                             abnormal_type='fall_suspected', mode='patrol', pose=pose, room=room,
+                             detail={'reason': 'robot_restarted_stale'})
+            self.events.enqueue(body)
+            self.incident_store.clear()
+            self.get_logger().warning(f'*** 저장된 응급 {snap["event_id"]} 은 이어 가지 않음 ({plan}) → '
+                                      f'emergency_ended(robot_restarted_stale), 순찰')
+            return
+        self.patrol.stop()
+        self.finding, self.sub = None, 'patrolling'
+        self.event_id, self.incident = snap['event_id'], inc
+        self.mode, self.severity = 'emergency', snap.get('severity') or 'suspected'
+        self.start_mid = snap.get('start_mid')
+        self.capture_seq = int(snap.get('capture_seq') or 0)
+        self.photo_done = bool(snap.get('photo_done'))
+        self._incident_started = snap.get('started')
+        self._last_target = target
+        self._emerg_nav_reported = None
+        streaming = self._start_stream()
+        # 사람 위치(또는 명령 좌표)로 다시 접근해서 다시 확인한다 (로봇은 재시작 동안 사람을 놓쳤음)
+        self.flow = EmergencyFlow(target, known_person=False, cfg=self.ecfg)
+        self.photo, self._spinning = None, False
+        self._event('assessment_updated', {'target': target, 'detail': {'reason': 'robot_restarted'}}, pose)
+        self.get_logger().warning(f'*** 응급 {self.event_id} 이어 감 (재시작, severity={self.severity}, '
+                                  f'다음 message {inc.nn + 1:02d}, 사진 {"끝남" if self.photo_done else "다시"}, '
+                                  f'영상 {"송출" if streaming else "없음"}) → {self._fmt(target)} 로 다시 접근')
 
     def _emergency_tick(self):
         if self.flow is None:
@@ -827,6 +914,9 @@ class RobotNode(Node):
             target=fields.get('target', self._last_target), evidence=fields.get('evidence'),
             detail=fields.get('detail'))
         self.events.enqueue(body)
+        if type_ == 'capture_done':
+            self.photo_done = True
+        self._save_incident()
         self.get_logger().info(f'[응급 {self.event_id}] 이벤트 {type_} {body["message_id"]} '
                                f'{json.dumps(fields.get("detail") or fields.get("evidence"), ensure_ascii=False)}')
 
@@ -855,6 +945,11 @@ class RobotNode(Node):
                                            f'360° 회전 {"함" if self.flow.spun else "못 함"}')
             elif kind == 'found':
                 self._last_target = a[1]                         # 가상 장애물·종료 후 무시 위치도 사람 위치로
+                self._save_incident()
+                if self.photo_done:
+                    # 재시작 전에 이미 촬영을 끝냄 → 다시 찍지 않고 영상만 유지
+                    self.get_logger().info(f'[응급 {self.event_id}] 사람 다시 확인 {self._fmt(a[1])} (촬영은 이미 끝남)')
+                    continue
                 self.photo = PhotoSession(a[1], pose[:2] if pose else None, time.monotonic(), cfg=self.phcfg)
                 self.get_logger().info(f'[응급 {self.event_id}] 사람 확인 {self._fmt(a[1])} → 촬영 시작')
             elif kind == 'upload':
@@ -890,6 +985,7 @@ class RobotNode(Node):
                 'detection': {'detected': bool(fr.get('detected')), 'confidence': fr.get('conf'),
                               'bbox': self._cap_bbox(fr)}}
         self.uploader.enqueue(meta, fr['jpeg'], self.start_mid)
+        self._save_incident()
         self.get_logger().info(f'[응급 {self.event_id}] 사진 seq={self.capture_seq} 대기열 '
                                f'(conf {fr.get("conf")}, 얼굴 {"O" if fr.get("face_ok") else "X"})')
 
@@ -924,7 +1020,7 @@ class RobotNode(Node):
         pose = self.nav.pose()
         if self.photo is not None:
             self._run_actions(self.photo.abort('emergency_ended'), pose)
-        elif self.flow is not None:              # 사람 확인 전에 끝남 → 촬영 0장
+        elif self.flow is not None and not self.photo_done:   # 사람 확인 전에 끝남 → 촬영 0장
             why = 'person_not_found' if self.flow.phase == 'not_found' else 'emergency_ended'
             self._event('capture_done', {'detail': {'total': 0, 'reason': why}}, pose)
         if self._spinning:
@@ -939,9 +1035,10 @@ class RobotNode(Node):
                            abnormal_type='fall_suspected', mode='patrol', pose=pose,
                            room=self.rooms.room_of(pose[0], pose[1]) if pose else None)
         self.events.enqueue(body)
+        self.incident_store.clear()
         self.get_logger().warning(f'*** 응급 종료 {self.event_id} → 순찰 재개')
         # 같은 사람(마네킹)을 바로 다시 신고하지 않게 목표 좌표 둘레를 한동안 무시
-        self._ignore(self._last_target, self.ignore_after_end_sec)
+        self._ignore(self._last_target, self.ignore_after_end_sec, kind='ended')
         self.nav.cancel()
         self.mode, self.event_id, self.incident = 'patrol', None, None
         self.sub = 'patrolling'

@@ -72,7 +72,9 @@
 | 7 | 곁에 있던 다른 사람의 자세(서 있음·앉음·숙임) | `emergency_started` evidence 또는 detail | 쓰러진 사람 곁에 누가 있었음 |
 | 8 | `mode=charging` (기존 값), 이벤트 `battery_low`(새 type 후보) | heartbeat, events | 배터리 하한이라 순찰을 멈추고 충전 구역으로 감 |
 | 10 | `assessment_updated` detail `reason=robot_restarted` | events | 응급 중 재시작 뒤 같은 event_id로 이어 감 (E4) |
+| 10 | `emergency_ended` detail `reason=robot_restarted_stale` | events | 재시작했는데 저장된 응급이 1시간(설정값)보다 오래돼 이어 가지 않고 로봇이 닫음 |
 | 12·13·14 | 판단 이유 `lying_on_floor_cannot_get_up`, `repeated_unconfirmed`, `refall_during_rest` | 지금은 로봇 로그에만 | 관제에 보여 줄지 정해야 함 |
+| 12 | `emergency_started` evidence `activity=moving` (기존 값) | events | 바닥에 누운 채 움직이는데 60초 동안 못 일어남 → suspected. 예전엔 움직이면 신고하지 않았다 |
 | 16 | VLM 장면 설명 문장 | 이벤트나 필드 미정 | 관제 참고용 상황 설명(확장 기능) |
 
 ## D. 영상 송출 방식 (참고)

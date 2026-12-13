@@ -1,4 +1,4 @@
-# Step 5 Gazebo 통합 시험 (WSL): bash tools/sim/step5_sim_run.sh [B1,B3,B4,B2,A]
+# Step 5 Gazebo 통합 시험 (WSL): bash tools/sim/step5_sim_run.sh [B1,B5,B3,B4,B2,A]
 # sim + NAV2 + vision + Mock 서버 + robot_node 를 띄우고 step5_sim_test.py 로 장면을 차례로 시험한 뒤 모두 끈다.
 # 결과·로그: $TB3_SIM_OUT (기본 ~/tb3_sim_out). 시작 전 killgz 로 ROS/Gazebo 를 모두 정리하니 띄워 둔 시뮬이 있으면 먼저 확인
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -21,7 +21,7 @@ $B start vision ros2 launch tb3_vision vision.launch.py record_path:=$S/step5_vi
 for i in $(seq 1 60); do grep -q "person_observation" $S/ros_logs/vision.log 2>/dev/null && break; sleep 2; done
 $B start mock python3 -u $HERE/../../mock_server/mock_server.py --quiet 30 --log $S/step5_hb.jsonl
 sleep 1
-$B start robot ros2 launch tb3_core robot.launch.py
+$B start robot ros2 launch tb3_core robot.launch.py extra_params:=$HERE/sim_overrides.yaml
 python3 -u $HERE/step5_sim_test.py $1
 $B stop robot >/dev/null; $B stop mock >/dev/null; $B stop vision >/dev/null; $B stop nav >/dev/null; $B stop sim >/dev/null
 bash $HERE/../killgz.sh | tail -1
