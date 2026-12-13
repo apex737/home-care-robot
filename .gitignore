@@ -11,3 +11,5 @@ ros2_ws/src/tb3_home/maps/*.data
 .venv/
 *.pt
 figure_3d/runs/
+# 시험 세트 사진 (팀원 얼굴 포함 → 저장소에 올리지 않음, tools/testset)
+/testset/
