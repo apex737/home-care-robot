@@ -86,3 +86,45 @@ def disc_points(center, radius=0.15, step=0.05, z=0.1):
             if dx * dx + dy * dy <= radius * radius + 1e-9:
                 out.append((cx + dx, cy + dy, z))
     return out
+
+
+def approach_candidates(target, robot_xy, dist, n, cost_fn, ok_fn=None, step_deg=15.0, max_cost=50, sep_deg=60.0,
+                        avoid=(), avoid_dist=0.5):
+    """대상 둘레 반지름 dist 원에서 정차할 빈 점 n 개 [(x, y, yaw)] (Step 6).
+
+    cost_fn(x, y) → costmap 값(0~100, 99 내접·100 장애물, 모르면 None), ok_fn(x, y) → 방 안 등 추가 조건.
+    빈 점(cost ≤ max_cost) 중 로봇에서 가까운 순으로, 서로 sep_deg 이상 떨어진 방향만 고른다
+    (nav_failed 뒤 바로 옆 점을 또 고르거나, 다른 접근점이 같은 쪽에 몰리지 않게). yaw 는 대상을 바라봄.
+    avoid: 이미 찾아본 자리들 — avoid_dist 안의 점은 뺌 (12/13 시뮬: 다른 접근점이 첫 자리에서 0.26m → 안 움직이고 '도착').
+    """
+    tx, ty = target
+    cands = []
+    k = int(round(360.0 / step_deg))
+    for i in range(k):
+        th = math.radians(i * step_deg)
+        x, y = tx + dist * math.cos(th), ty + dist * math.sin(th)
+        c = cost_fn(x, y)
+        if c is None or c < 0 or c > max_cost:
+            continue
+        if ok_fn is not None and not ok_fn(x, y):
+            continue
+        if any(math.hypot(x - ax, y - ay) < avoid_dist for ax, ay in avoid):
+            continue
+        d = math.hypot(x - robot_xy[0], y - robot_xy[1]) if robot_xy is not None else 0.0
+        cands.append((d, c, th, (x, y, math.atan2(ty - y, tx - x))))
+    cands.sort(key=lambda t: (t[0], t[1]))
+    out, ths = [], []
+    for _, _, th, g in cands:
+        if all(abs(math.atan2(math.sin(th - u), math.cos(th - u))) >= math.radians(sep_deg) - 1e-9 for u in ths):
+            out.append(g)
+            ths.append(th)
+            if len(out) >= n:
+                break
+    if len(out) < n:
+        # 방향 간격 조건으로 모자라면(좁은 아레나) 서로 avoid_dist 이상 떨어진 점으로 채움 (12/13 시뮬: 다른 접근점 1곳뿐)
+        for _, _, th, g in cands:
+            if g not in out and all(math.hypot(g[0] - o[0], g[1] - o[1]) >= avoid_dist for o in out):
+                out.append(g)
+                if len(out) >= n:
+                    break
+    return out

@@ -16,6 +16,9 @@ Step 6·7 의 접근 정차·captures·end_emergency 보강도 이 노드에 붙
                    ▲                                       │  │
                    └────────────── dismiss ────────────────┘  └─reposition─▶ repositioning ─도착─▶ observing
     patrol/idle ──(명령 simulate_mmwave)──▶ emergency (경로 A: 이벤트 먼저 보내고 좌표 접근점으로 출발)
+    emergency 안 (Step 6, tb3_core.emergency): 접근(경로 A) → arrived/nav_failed → 사람 확인(person_found) 또는
+              360° 탐색 → 반경 1m 접근점 2곳 → person_not_found. 확인 뒤 사진(PhotoSession) → capture_done.
+              응급 시작~종료 동안 카메라 영상을 MediaMTX 로 송출 (streamer.py), 사진은 captures.py 가 올림
     emergency ──(명령 end_emergency)──▶ patrol (그 자리는 ignore_after_end_sec 동안 다시 신고 안 함)
     응급 중 end_emergency 외 명령 → failed(busy_emergency)
 판단은 tb3_core.policy.decide() 가 하고, 이 노드는 고른 스킬을 실행만 한다.
@@ -24,20 +27,26 @@ import json
 import math
 import os
 import time
+import uuid
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import rclpy
 from ament_index_python.packages import get_package_share_directory
 from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
-from nav_msgs.msg import Odometry
-from rclpy.qos import qos_profile_sensor_data
+from nav_msgs.msg import OccupancyGrid, Odometry
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import BatteryState, CameraInfo, CompressedImage, Image, LaserScan, PointCloud2
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Header, String
 
+from tb3_core.captures import CaptureUploader
+from tb3_core.emergency import EmergencyConfig, EmergencyFlow, PhotoConfig, PhotoSession
 from tb3_core.events import EventIdGen, EventSender, Incident
-from tb3_core.geometry import GroundProjector, disc_points, point_toward, side_views
+from tb3_core.geometry import GroundProjector, approach_candidates, disc_points, point_toward, side_views
+from tb3_core.streamer import Streamer
 from tb3_core.stuck import StallMonitor, rear_clear, rear_min
 from tb3_core.heartbeat import COMPLETED, FAILED, CommandTracker, HeartbeatBuilder, person_unavailable
 from tb3_core.http_sender import HeartbeatSender
@@ -118,6 +127,28 @@ class RobotNode(Node):
         p('person_obstacle_radius', 0.15)  # 마네킹 길이 0.175m + 위치 추정 오차 약 0.1m
         p('approach_if_farther', 1.0)      # 경로 B: 사람이 이보다 멀면 다가가서 관찰
         p('observe_dist', 0.7)             #   … 사람에서 이 거리까지
+        # Step 6: 접근 정차·사람 확인·사진·영상
+        p('costmap_topic', '/global_costmap/costmap')   # 접근점이 빈 곳인지 (OccupancyGrid 0~100)
+        p('approach_max_cost', 50)         # 접근점 비용 상한 (99 = 로봇이 벽에 닿음). 없으면 98 까지 완화
+        p('approach_tries', 3)             # 첫 접근점 후보 수 (nav_failed 마다 다음)
+        p('search_dist', 1.0)              # 사람이 안 보이면: 좌표 반경 이 거리 접근점
+        p('search_points', 2)              #   … 이만큼
+        p('look_sec', 4.0)                 # 한 자리에서 사람을 찾는 시간
+        p('spin_speed', 0.5)               # 360° 탐색 각속도 rad/s
+        p('assess_sec', 3.0)               # 확인 뒤 자세가 바뀐 채 이만큼 → assessment_updated
+        p('photo_extra_max', 3)            # 추가 각도 사진 최대 장수
+        p('photo_total_sec', 60.0)         # 촬영 전체 상한
+        p('photo_first_wait_sec', 6.0)     # 첫 자리에서 얼굴 보이는 사진 기다림
+        p('photo_spot_wait_sec', 5.0)
+        p('photo_dists', [0.7, 0.5])       # 추가 각도 자리 거리 (0.7 이 막히면 근접 0.5)
+        p('capture_topic', '/vision/capture/compressed')   # 비전 노드가 사람 확정 프레임을 640x480 JPEG 로
+        p('capture_keep_dir', '~/tb3_captures/pending')    # 업로드 실패 사진 보관 (Step 7 재전송)
+        p('stream_enabled', True)
+        p('stream_topic', '/camera/image_raw')             # 실물: /camera/image_raw/compressed + stream_msg_type compressed
+        p('stream_msg_type', 'raw')        # raw / compressed
+        p('ffmpeg', '~/tb3_tools/ffmpeg')
+        p('rtsp_base', 'rtsp://127.0.0.1:8554')            # MediaMTX (노트북). 관제는 WebRTC :8889/<stream_id>
+        p('stream_fps', 10)
         g = lambda name: self.get_parameter(name).value   # noqa: E731
 
         self.rooms = RoomMap.load(g('rooms_file'))
@@ -176,6 +207,35 @@ class RobotNode(Node):
         self._error_retry_at = 0.0
         self._arrived_seen = 0
         self._scan = None
+
+        # Step 6
+        self.ecfg = EmergencyConfig(approach_dist=g('approach_dist'), alt_dist=g('search_dist'),
+                                    alt_count=g('search_points'), max_approach_tries=g('approach_tries'),
+                                    look_sec=g('look_sec'), spin_speed=g('spin_speed'), assess_sec=g('assess_sec'))
+        self.phcfg = PhotoConfig(extra_max=g('photo_extra_max'), total_sec=g('photo_total_sec'),
+                                 first_wait_sec=g('photo_first_wait_sec'), spot_wait_sec=g('photo_spot_wait_sec'),
+                                 dists=tuple(g('photo_dists')))
+        self.approach_max_cost = g('approach_max_cost')
+        self.flow = None                 # EmergencyFlow (응급 중)
+        self.photo = None                # PhotoSession (사람 확인 뒤)
+        self.start_mid = None            # emergency_started message_id (사진은 이것이 ACK 된 뒤)
+        self.capture_seq = 0
+        self._spinning = False
+        self._costmap = None
+        self.create_subscription(OccupancyGrid, g('costmap_topic'), self._on_costmap,
+                                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                                            reliability=ReliabilityPolicy.RELIABLE))
+        self._cap_imgs, self._cap_meta = {}, {}      # 영상 시각 → JPEG / 그 프레임의 검출 정보 (짝 맞춤)
+        self._cap_latest = None
+        self.create_subscription(CompressedImage, g('capture_topic'), self._on_capture, 10)
+        self.uploader = CaptureUploader(base + '/api/robot/captures', token, self.events.is_acked,
+                                        logger=self._log_level, keep_dir=g('capture_keep_dir'))
+        self.tz = ZoneInfo(g('timezone'))
+        self.stream_enabled = g('stream_enabled')
+        self.stream_topic, self.stream_msg_type = g('stream_topic'), g('stream_msg_type')
+        self.streamer = Streamer(ffmpeg=g('ffmpeg'), rtsp_base=g('rtsp_base'), fps=g('stream_fps'),
+                                 logger=self._log_level)
+        self._stream_sub = None
         self.create_subscription(LaserScan, g('scan_topic'), self._on_scan, qos_profile_sensor_data)
         self.create_subscription(Twist, g('cmd_vel_topic'), self._on_cmd_vel, 10)
         self.obst_pub = self.create_publisher(PointCloud2, g('virtual_obstacle_topic'), 10)
@@ -245,9 +305,12 @@ class RobotNode(Node):
         12/12 Gazebo: 정지 명령 뒤에도 로봇이 0.05~0.07rad/s 로 돌아 사람이 화면 밖으로 밀려나 '놓침' →
         누움 확정까지 잡은 시점을 잃음. 실물에서도 사람이 화면 가장자리에서 잘리지 않게 하는 효과.
         보정 회전은 face_max_w(< still_ang) 로 제한해 관찰을 끊지 않는다(비전이 회전 보정)."""
-        if f.position is None or pose is None or self.nav.state == 'moving' or time.monotonic() < self._zero_until:
+        self._face_point(f.position, pose)
+
+    def _face_point(self, pos, pose):
+        if pos is None or pose is None or self.nav.state == 'moving' or time.monotonic() < self._zero_until:
             return
-        e = math.atan2(f.position[1] - pose[1], f.position[0] - pose[0]) - pose[2]
+        e = math.atan2(pos[1] - pose[1], pos[0] - pose[0]) - pose[2]
         e = math.atan2(math.sin(e), math.cos(e))
         t = Twist()
         if abs(e) > self.face_deadband:
@@ -265,8 +328,66 @@ class RobotNode(Node):
         try:
             self.person_obs = json.loads(msg.data)
             self._person_mono = time.monotonic()
+            self._note_capture_meta(self.person_obs)
         except ValueError:
             self.get_logger().warning('person_observation JSON 해석 실패', throttle_duration_sec=10.0)
+
+    def _on_costmap(self, msg):
+        self._costmap = msg
+
+    def _cost(self, x, y):
+        """map 좌표 → costmap 값 (0~100, 모르면 None)."""
+        m = self._costmap
+        if m is None:
+            return None
+        info = m.info
+        i = int((x - info.origin.position.x) / info.resolution)
+        j = int((y - info.origin.position.y) / info.resolution)
+        if not (0 <= i < info.width and 0 <= j < info.height):
+            return None
+        return m.data[j * info.width + i]
+
+    @staticmethod
+    def _stamp_key(t):
+        return round(float(t), 3)
+
+    def _on_capture(self, msg):
+        """비전 노드의 사진 후보 (사람 확정 검출 프레임 JPEG). 같은 영상 시각의 관찰(검출 정보)과 짝을 맞춘다."""
+        k = self._stamp_key(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9)
+        self._cap_imgs[k] = bytes(msg.data)
+        self._pair_capture(k)
+
+    def _note_capture_meta(self, o):
+        if o.get('image_stamp') is None or (o.get('frame_conf') or 0.0) <= 0.0:
+            return
+        k = self._stamp_key(o['image_stamp'])
+        self._cap_meta[k] = {'conf': o.get('frame_conf'), 'bbox': o.get('frame_box'),
+                             'face_ok': bool(o.get('frame_face_ok')), 'image_size': o.get('image_size')}
+        self._pair_capture(k)
+
+    def _pair_capture(self, k):
+        if k in self._cap_imgs and k in self._cap_meta:
+            m = self._cap_meta.pop(k)
+            self._cap_latest = dict(m, jpeg=self._cap_imgs.pop(k), stamp=k, detected=True, mono=time.monotonic())
+        for d in (self._cap_imgs, self._cap_meta):        # 짝 못 찾은 오래된 것 정리
+            while len(d) > 20:
+                d.pop(next(iter(d)))
+
+    def _capture_frame(self, max_age=1.0):
+        c = self._cap_latest
+        if c is None or time.monotonic() - c['mono'] > max_age:
+            return None
+        return c
+
+    def _on_stream_image(self, msg):
+        if isinstance(msg, CompressedImage):
+            self.streamer.feed(msg.data, 'mjpeg')
+        else:
+            fmt = {'rgb8': 'rgb24', 'bgr8': 'bgr24'}.get(msg.encoding)
+            if fmt is None:
+                self.get_logger().warning(f'[영상] 지원 안 하는 encoding {msg.encoding}', throttle_duration_sec=10.0)
+                return
+            self.streamer.feed(msg.data, fmt, msg.width, msg.height)
 
     def _fresh_obs(self):
         o = self.person_obs
@@ -609,25 +730,143 @@ class RobotNode(Node):
         self.event_id = self.ids.new()
         self.incident = Incident(self.event_id, source, self.robot_id, self.map_id, tz=self.tz_name)
         self.mode = 'emergency'
+        self.severity = severity
         pose = self.nav.pose()
+        # 영상: 경로 이름 = event_id. ffmpeg 가 없으면 stream_id 를 싣지 않는다 (관제가 빈 화면을 열지 않게)
+        streaming = self.stream_enabled and self.streamer.start(self.event_id)
         body = self.incident.event(
             'emergency_started', severity=severity, abnormal_type='fall_suspected', mode='emergency',
             pose=pose, room=self.rooms.room_of(pose[0], pose[1]) if pose else None,
-            target=target, evidence=evidence, detail=None)
+            target=target, evidence=evidence, detail={'stream_id': self.event_id} if streaming else None)
         self.events.enqueue(body)             # 사진·영상 준비를 기다리지 않고 즉시
+        self.start_mid = body['message_id']
+        if streaming:
+            typ = CompressedImage if self.stream_msg_type == 'compressed' else Image
+            self._stream_sub = self.create_subscription(typ, self.stream_topic, self._on_stream_image,
+                                                        qos_profile_sensor_data)
         self._emerg_nav_reported = None
         self._last_target = target
+        # 경로 B 는 이미 사람을 보고 있음 → 바로 person_found. 경로 A 는 좌표 둘레 접근점부터
+        self.flow = EmergencyFlow(target, known_person=(source == 'robot_camera'), cfg=self.ecfg,
+                                  known_evidence=evidence)
+        self.photo, self.capture_seq, self._spinning = None, 0, False
         self.get_logger().warning(f'*** 응급 시작 {self.event_id} source={source} severity={severity} '
                                   f'target={self._fmt(target)} ({why}) — 이벤트 대기열까지 '
                                   f'{(time.monotonic() - t0) * 1000:.0f}ms')
         return body
 
     def _emergency_tick(self):
-        st = self.nav.state
-        if st in (ARRIVED, NAV_FAILED) and self._emerg_nav_reported != st:
-            self._emerg_nav_reported = st
-            # Step 6: arrived / nav_failed 이벤트, 사람 탐색, 사진
-            self.get_logger().info(f'[응급 {self.event_id}] 접근 이동 {st} {self.nav.error or ""}')
+        if self.flow is None:
+            return
+        now = time.monotonic()
+        pose = self.nav.pose()
+        o = self._fresh_obs()
+        ground = None
+        if o is not None and o.get('detected'):
+            gr = self._ground(o, pose)
+            if gr is not None:
+                ground = (gr[0], gr[2])
+        before = self.flow.phase
+        acts = self.flow.step(now, nav_state=self.nav.state, obs=o, pose=pose, pick=self._pick, ground=ground)
+        if self.flow.phase != before:
+            self.get_logger().info(f'[응급 {self.event_id}] {before} → {self.flow.phase}')
+        self._run_actions(acts, pose)
+        if self.photo is not None:
+            self._run_actions(self.photo.step(now, nav_state=self.nav.state, frame=self._capture_frame(),
+                                              pick_at=self._pick_at), pose)
+        if self.flow.phase == 'found' and not self._spinning:
+            self._face_point(self.flow.person_pos, pose)     # 사람을 화면 가운데에 (영상·사진)
+
+    def _pick(self, target, dist, n, avoid=()):
+        """대상 둘레 dist 원의 빈 접근점 n 곳 (가까운 순). costmap 이 아직 없으면 빈 목록 → 흐름이 좌표로 직접."""
+        pose = self.nav.pose()
+        for max_cost in (self.approach_max_cost, 98):
+            c = approach_candidates(target, pose[:2] if pose else None, dist, n, self._cost,
+                                    ok_fn=self._spot_ok, max_cost=max_cost, avoid=avoid)
+            if c:
+                return c
+        return []
+
+    def _pick_at(self, person, theta, dists):
+        """사진 추가 각도: 사람에서 theta 방향, dists 순으로 costmap 상 안전한 점 (없으면 None = 그 각도 포기)."""
+        # 1차: 넉넉한 곳(비용 ≤ approach_max_cost), 2차: 로봇이 벽에 닿지 않는 곳(99 내접 미만). 좁은 아레나에서 벽 쪽 사람
+        for max_cost in (self.approach_max_cost, 98):
+            for d in dists:
+                x, y = person[0] + d * math.cos(theta), person[1] + d * math.sin(theta)
+                c = self._cost(x, y)
+                if c is not None and 0 <= c <= max_cost and self._spot_ok(x, y):
+                    return x, y, math.atan2(person[1] - y, person[0] - x)
+        tried = [(round(person[0] + d * math.cos(theta), 2), round(person[1] + d * math.sin(theta), 2)) for d in dists]
+        self.get_logger().info(f'[사진] {math.degrees(theta):.0f}° 자리 없음: '
+                               + ', '.join(f'({x}, {y}) cost={self._cost(x, y)} ok={self._spot_ok(x, y)}' for x, y in tried))
+        return None
+
+    def _event(self, type_, fields, pose):
+        body = self.incident.event(
+            type_, severity=self.severity, abnormal_type='fall_suspected', mode='emergency', pose=pose,
+            room=self.rooms.room_of(pose[0], pose[1]) if pose else None,
+            target=fields.get('target', self._last_target), evidence=fields.get('evidence'),
+            detail=fields.get('detail'))
+        self.events.enqueue(body)
+        self.get_logger().info(f'[응급 {self.event_id}] 이벤트 {type_} {body["message_id"]} '
+                               f'{json.dumps(fields.get("detail") or fields.get("evidence"), ensure_ascii=False)}')
+
+    def _run_actions(self, acts, pose):
+        for a in acts:
+            kind = a[0]
+            if kind == 'go_to':
+                self._spinning = False
+                self.get_logger().info(f'[응급 {self.event_id}] 이동 ({a[1]:.2f}, {a[2]:.2f})')
+                self.nav.go_to((a[1], a[2]), yaw=a[3])
+            elif kind == 'spin':
+                if not self._spinning:
+                    self.get_logger().info(f'[응급 {self.event_id}] 사람 안 보임 → 제자리 360° 탐색')
+                self._spinning = True
+                t = Twist()
+                t.angular.z = float(a[1])
+                self.cmd_pub.publish(t)
+            elif kind == 'stop':
+                self._spinning = False
+                self.cmd_pub.publish(Twist())
+                self._hold_still(0.6)
+            elif kind == 'event':
+                self._event(a[1], a[2], pose)
+                if a[1] == 'person_not_found':
+                    self.get_logger().info(f'[응급 {self.event_id}] 찾아본 자리 {self.flow.visited} '
+                                           f'360° 회전 {"함" if self.flow.spun else "못 함"}')
+            elif kind == 'found':
+                self._last_target = a[1]                         # 가상 장애물·종료 후 무시 위치도 사람 위치로
+                self.photo = PhotoSession(a[1], pose[:2] if pose else None, time.monotonic(), cfg=self.phcfg)
+                self.get_logger().info(f'[응급 {self.event_id}] 사람 확인 {self._fmt(a[1])} → 촬영 시작')
+            elif kind == 'upload':
+                self._upload(a[1], pose)
+            elif kind == 'done':
+                self.get_logger().info(f'[응급 {self.event_id}] 촬영 끝: {self.photo.uploaded}장 '
+                                       f'(얼굴 {self.photo.face_photos}) reason={self.photo.reason} '
+                                       f'막힌 각도 {self.photo.skipped}')
+
+    @staticmethod
+    def _cap_bbox(fr, size=(640, 480)):
+        """검출 박스(원본 영상 픽셀) → 사진(640x480) 픽셀. 원본이 이미 640x480 이면 그대로."""
+        box, src = fr.get('bbox'), fr.get('image_size') or list(size)
+        if not box:
+            return None
+        sx, sy = size[0] / src[0], size[1] / src[1]
+        return [int(round(box[0] * sx)), int(round(box[1] * sy)), int(round(box[2] * sx)), int(round(box[3] * sy))]
+
+    def _upload(self, fr, pose):
+        self.capture_seq += 1
+        meta = {'event_id': self.event_id, 'capture_id': str(uuid.uuid4()), 'robot_id': self.robot_id,
+                'ts': datetime.now(self.tz).isoformat(timespec='milliseconds'),
+                'seq': self.capture_seq, 'total': None,
+                'pose': None if pose is None else
+                {'x': round(pose[0], 3), 'y': round(pose[1], 3), 'yaw': round(pose[2], 3)},
+                'room': self.rooms.room_of(pose[0], pose[1]) if pose else None,
+                'detection': {'detected': bool(fr.get('detected')), 'confidence': fr.get('conf'),
+                              'bbox': self._cap_bbox(fr)}}
+        self.uploader.enqueue(meta, fr['jpeg'], self.start_mid)
+        self.get_logger().info(f'[응급 {self.event_id}] 사진 seq={self.capture_seq} 대기열 '
+                               f'(conf {fr.get("conf")}, 얼굴 {"O" if fr.get("face_ok") else "X"})')
 
     def _command_guard(self, command):
         if self.mode == 'emergency' and command != 'end_emergency':
@@ -645,15 +884,10 @@ class RobotNode(Node):
             return FAILED, 'target_out_of_map'
         if not self.nav._client.server_is_ready():
             return FAILED, 'nav2_unavailable'
+        self.nav.cancel()
         self._start_emergency(source='simulation', severity='suspected', target=(tx, ty), evidence=None,
                               why=f'명령 {resp.get("command_id")}')
-        pose = self.nav.pose()
-        if pose is None:
-            self.nav.go_to((tx, ty))
-        else:
-            ax, ay, yaw = point_toward((tx, ty), pose[:2], self.approach_dist)
-            self.get_logger().info(f'[경로 A] 접근점 ({ax:.2f}, {ay:.2f}) 으로 출발 (좌표에서 {self.approach_dist}m)')
-            self.nav.go_to((ax, ay), yaw=yaw)
+        # 접근점 고르기·이동은 다음 tick 의 EmergencyFlow 가 (costmap 상 빈 점, 좌표에서 approach_dist)
         return COMPLETED, None
 
     def _cmd_end_emergency(self, resp):
@@ -663,9 +897,21 @@ class RobotNode(Node):
         if resp.get('event_id') and resp.get('event_id') != self.event_id:
             return FAILED, 'event_mismatch'
         pose = self.nav.pose()
+        if self.photo is not None:
+            self._run_actions(self.photo.abort('emergency_ended'), pose)
+        elif self.flow is not None:              # 사람 확인 전에 끝남 → 촬영 0장
+            why = 'person_not_found' if self.flow.phase == 'not_found' else 'emergency_ended'
+            self._event('capture_done', {'detail': {'total': 0, 'reason': why}}, pose)
+        if self._spinning:
+            self.cmd_pub.publish(Twist())
+        self.flow, self.photo, self._spinning = None, None, False
+        self.streamer.stop()
+        if self._stream_sub is not None:
+            self.destroy_subscription(self._stream_sub)
+            self._stream_sub = None
         start = self.incident
-        body = start.event('emergency_ended', severity='suspected' if start.source in ('simulation', 'mmwave')
-                           else 'emergency', abnormal_type='fall_suspected', mode='patrol', pose=pose,
+        body = start.event('emergency_ended', severity=self.severity,   # 그 사고의 마지막 severity (합의 메모 A9)
+                           abnormal_type='fall_suspected', mode='patrol', pose=pose,
                            room=self.rooms.room_of(pose[0], pose[1]) if pose else None)
         self.events.enqueue(body)
         self.get_logger().warning(f'*** 응급 종료 {self.event_id} → 순찰 재개')
@@ -708,6 +954,8 @@ class RobotNode(Node):
                 f'실패 {ps["failed"]} {ps["laps"]}바퀴')
 
     def destroy_node(self):
+        self.streamer.stop()
+        self.uploader.close()
         self.sender.close()
         self.events.close()
         super().destroy_node()

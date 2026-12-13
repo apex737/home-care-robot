@@ -9,19 +9,25 @@
 로봇 API
   POST /api/robot/heartbeat   필드 검사, boot_id 별 seq 누락·역전 집계, 응답으로 명령 전달·ACK
   POST /api/robot/events      필드 검사(400), 같은 message_id 재전송은 같은 성공 응답, 다른 내용이면 409
-  POST /api/robot/captures    (Step 6~) 로그 후 200
+  POST /api/robot/captures    multipart(meta JSON 문자열 + image JPEG) 검사. 모르는 event_id 는 422 (이벤트보다 먼저 온 사진),
+                              --capture-dir 를 주면 사진·meta 저장
 시험용 API (curl 로 사용)
   POST /mock/command   {"command":"simulate_mmwave","parameters":{"x":1.2,"y":0.3},"ttl":60}
                        → 다음 heartbeat 응답에 실음. 결과(command_result)를 받을 때까지 계속 실고, 받으면 ack_command_id
                        {"command":"end_emergency","event_id":"current"} → 진행 중인 사고 event_id 로 채움
   GET  /mock/events    받은 이벤트 목록 (+ 명령 전달 → emergency_started 수신까지 걸린 시간)
+  GET  /mock/captures  받은 사진 meta 목록 (+ JPEG 크기, emergency_started 수신부터 걸린 시간)
   GET  /mock/status    수신 통계 (seq 누락, 주기, 마지막 heartbeat, 명령 상태)
 
 서버 판정 흉내: 마지막 수신 후 10초 '연결 확인 중', 30초 '응답 없음' 을 상태 변화 때 한 번씩 출력.
 """
 import argparse
 import json
+import os
 import re
+import struct
+from email.parser import BytesParser
+from email.policy import HTTP
 import threading
 import time
 from datetime import datetime, timedelta
@@ -54,6 +60,8 @@ class State:
         self.event_log = []      # 받은 이벤트 (중복 제외)
         self.by_mid = {}         # message_id → body (409 판정)
         self.current_event = None
+        self.capture_log = []    # 받은 사진 meta (+ 검사 결과)
+        self.started_at = {}     # event_id → emergency_started 수신 monotonic
 
 
 S = State()
@@ -123,6 +131,7 @@ def handle_event(b):
         rec = {'rx': now().isoformat(timespec='milliseconds'), 'body': b}
         if b['type'] == 'emergency_started':
             S.current_event = b['event_id']
+            S.started_at[b['event_id']] = t
         if b['type'] == 'emergency_started' and b['source'] in ('simulation', 'mmwave'):
             # simulate_mmwave 를 heartbeat 응답에 실어 보낸 뒤 이 이벤트가 오기까지 (경로 A 2초 기준)
             # (거절된 명령 busy_emergency 은 제외)
@@ -139,6 +148,77 @@ def handle_event(b):
         f'target={b["target"]} evidence={ev.get("posture")}/{ev.get("surface")}/{ev.get("activity")}'
         + (f' (명령→수신 {rec["latency_from_command_sec"]}s)' if 'latency_from_command_sec' in rec else ''))
     return 200, {'ok': True, 'message_id': mid}
+
+
+CAP_FIELDS = ['event_id', 'capture_id', 'robot_id', 'ts', 'seq', 'total', 'pose', 'room', 'detection']
+
+
+def jpeg_size(data):
+    """JPEG SOF 마커에서 (폭, 높이). JPEG 가 아니면 None."""
+    if data[:2] != b'\xff\xd8':
+        return None
+    i = 2
+    while i + 9 < len(data):
+        if data[i] != 0xFF:
+            return None
+        marker, seg = data[i + 1], struct.unpack('>H', data[i + 2:i + 4])[0]
+        if marker in (0xC0, 0xC1, 0xC2):
+            h, w = struct.unpack('>HH', data[i + 5:i + 9])
+            return w, h
+        i += 2 + seg
+    return None
+
+
+def parse_multipart(content_type, raw):
+    """→ {이름: bytes}. 표준 라이브러리 email 파서 (cgi 모듈은 3.13 에서 빠짐)."""
+    msg = BytesParser(policy=HTTP).parsebytes(b'Content-Type: ' + content_type.encode() + b'\r\n\r\n' + raw)
+    if not msg.is_multipart():
+        return {}
+    return {part.get_param('name', header='content-disposition'): part.get_payload(decode=True)
+            for part in msg.iter_parts()}
+
+
+def handle_capture(content_type, raw):
+    parts = parse_multipart(content_type or '', raw)
+    if 'meta' not in parts or 'image' not in parts:
+        return 400, {'error': f'multipart 에 meta·image 필요 (받음: {sorted(k for k in parts if k)})'}
+    try:
+        meta = json.loads(parts['meta'])
+    except ValueError:
+        return 400, {'error': 'meta 가 JSON 아님'}
+    errs = [f'필드 없음: {k}' for k in CAP_FIELDS if k not in meta]
+    size = jpeg_size(parts['image'] or b'')
+    if size is None:
+        errs.append('image 가 JPEG 아님')
+    elif size != (640, 480):
+        errs.append(f'image 크기 {size} (명세 640x480)')
+    if errs:
+        log(f'400 capture: {errs}')
+        return 400, {'error': errs}
+    t = time.monotonic()
+    with S.lock:
+        if meta['event_id'] not in S.started_at:
+            log(f'422 capture: 모르는 event_id {meta["event_id"]} (emergency_started 보다 먼저 옴)')
+            return 422, {'error': 'unknown event_id'}
+        if any(c['capture_id'] == meta['capture_id'] for c in S.capture_log):
+            return 200, {'ok': True, 'duplicate': True}
+        S.captures += 1
+        rec = dict(meta, bytes=len(parts['image']), size=list(size),
+                   since_started_sec=round(t - S.started_at[meta['event_id']], 2),
+                   rx=now().isoformat(timespec='milliseconds'))
+        S.capture_log.append(rec)
+    if ARGS.capture_dir:
+        d = os.path.join(ARGS.capture_dir, meta['event_id'])
+        os.makedirs(d, exist_ok=True)
+        base = os.path.join(d, f'{meta["seq"]:02d}_{meta["capture_id"][:8]}')
+        with open(base + '.jpg', 'wb') as f:
+            f.write(parts['image'])
+        with open(base + '.json', 'w') as f:
+            json.dump(meta, f, ensure_ascii=False, indent=1)
+    det = meta.get('detection') or {}
+    log(f'CAPTURE {meta["event_id"]} seq={meta["seq"]} {len(parts["image"]) // 1024}KB {size[0]}x{size[1]} '
+        f'conf={det.get("confidence")} bbox={det.get("bbox")} (응급 시작 후 {rec["since_started_sec"]}s)')
+    return 200, {'ok': True, 'capture_id': meta['capture_id']}
 
 
 def handle_heartbeat(b):
@@ -267,6 +347,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/mock/events':
             with S.lock:
                 return self._send(200, list(S.event_log))
+        if self.path == '/mock/captures':
+            with S.lock:
+                return self._send(200, list(S.capture_log))
         self._send(404, {'error': 'not found'})
 
     def do_POST(self):
@@ -307,10 +390,7 @@ class Handler(BaseHTTPRequestHandler):
                     f.write(json.dumps({'rx': now().isoformat(timespec='milliseconds'), 'event': b}) + '\n')
             return self._send(code, resp)
         if self.path == '/api/robot/captures':
-            with S.lock:
-                S.captures += 1
-            log(f'CAPTURE {len(raw)} bytes ({self.headers.get("Content-Type", "")[:40]})')
-            return self._send(200, {'ok': True})
+            return self._send(*handle_capture(self.headers.get('Content-Type'), raw))
         self._send(404, {'error': 'not found'})
 
 
@@ -337,6 +417,7 @@ def main():
     ap.add_argument('--log', default=None, help='받은 heartbeat 를 JSONL 로 저장')
     ap.add_argument('--quiet', type=int, default=10, help='heartbeat N개마다 한 줄 (0=전부). 이상·명령은 항상 출력')
     ap.add_argument('--delay', type=float, default=0.0, help='응답 지연(초), 느린 서버 흉내')
+    ap.add_argument('--capture-dir', default=None, help='받은 사진·meta 저장 폴더 (event_id 별)')
     ARGS = ap.parse_args()
     threading.Thread(target=watchdog, daemon=True).start()
     srv = ThreadingHTTPServer((ARGS.host, ARGS.port), Handler)

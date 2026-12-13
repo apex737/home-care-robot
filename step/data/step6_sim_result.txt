@@ -1,0 +1,64 @@
+[   6.6s] 로봇 순찰 시작 OK
+[   6.6s] === B6: 경로 B 바닥 누움 (1.85, -0.45) → 신고 → 사진
+[   9.0s] 마네킹 lying_side (1.85, -0.45) yaw=3.141592653589793 z=0.0 → OK
+[  49.2s] B6 영상: stream_id 없음 (ffmpeg 미설치 → 송출 안 함)
+[  50.7s]    log: [1797088722.636773519] [tb3_robot]: [경로 B] lying_candidate_far: lying conf=0.631 거리 1.01m 위치=(1.81, -0.57) → 다가가서 관찰 (1.20, -0.23)
+[  50.7s]    log: [1797088722.746769183] [tb3_robot]: [경로 B] 다시 보기: (1.20, -0.23) 에서 사람 (1.81, -0.57) 쪽 바라봄
+[  50.7s]    log: [1797088724.196555826] [tb3_robot]: [경로 B] 접근 도착 → 관찰
+[  50.7s]    log: [1797088736.927106714] [tb3_robot]: [영상] ffmpeg 없음(/home/apex737/tb3_tools/ffmpeg) → 송출 안 함 (tools/sim/install_stream_tools.sh)
+[  50.7s]    log: [1797088737.051993837] [tb3_robot]: [응급 evt-20261213-0001] start → found
+[  50.7s]    log: [1797088737.081680513] [tb3_robot]: [응급 evt-20261213-0001] 이벤트 person_found evt-20261213-0001-02 {"posture": "lying", "surface": "floor", "activity": "stationary", "voice_response": "unknown"}
+[  50.7s]    log: [1797088737.173682972] [tb3_robot]: [응급 evt-20261213-0001] 사람 확인 (1.75, -0.51) → 촬영 시작
+[  50.7s]    log: [1797088737.968817673] [tb3_robot]: 사진 업로드 seq=1 1c020913 (15KB)
+[  50.7s]    log: [1797088737.971095816] [tb3_robot]: [응급 evt-20261213-0001] 사진 seq=1 대기열 (conf 0.805, 얼굴 O)
+[  50.7s]    log: [1797088738.001613115] [tb3_robot]: [응급 evt-20261213-0001] 이벤트 capture_done evt-20261213-0001-03 {"total": 1, "face_photos": 1, "reason": "some_angles_unsafe", "skipped": ["+90deg_blocked", "-90deg_bl
+[  50.7s]    log: [1797088738.147727345] [tb3_robot]: [응급 evt-20261213-0001] 촬영 끝: 1장 (얼굴 1) reason=some_angles_unsafe
+[  50.7s] B6 이벤트 순서: emergency_started → person_found → capture_done
+[  50.7s] B6 사진 seq=1 15KB [640, 480] conf=0.805 bbox=[208, 259, 271, 332] room=bedroom 응급 시작 후 1.0s
+[  50.7s] B6 capture_done detail={'total': 1, 'face_photos': 1, 'reason': 'some_angles_unsafe', 'skipped': ['+90deg_blocked', '-90deg_blocked', '+180deg_blocked']}
+[  50.7s] B6 첫 사진: 응급 시작 후 1.0s
+[  52.8s] B6 end_emergency → completed None, mode=patrol event_id=None OK
+[  57.1s] === A6: 경로 A + 마네킹 (침실 바닥 누움 (1.6, -0.45))
+[  59.0s] 마네킹 lying_side (1.6, -0.45) yaw=3.141592653589793 z=0.0 → OK
+[  59.8s] A6 영상: stream_id 없음 (ffmpeg 미설치 → 송출 안 함)
+[  87.1s]    log: [1797088747.390545474] [tb3_robot]: [영상] ffmpeg 없음(/home/apex737/tb3_tools/ffmpeg) → 송출 안 함 (tools/sim/install_stream_tools.sh)
+[  87.1s]    log: [1797088747.568384975] [tb3_robot]: [응급 evt-20261213-0002] start → approaching
+[  87.1s]    log: [1797088747.592909763] [tb3_robot]: [응급 evt-20261213-0002] 이동 (1.11, 0.04)
+[  87.1s]    log: [1797088772.321215014] [tb3_robot]: [응급 evt-20261213-0002] approaching → looking
+[  87.1s]    log: [1797088772.359837689] [tb3_robot]: [응급 evt-20261213-0002] 이벤트 arrived evt-20261213-0002-02 {"kind": "approach"}
+[  87.1s]    log: [1797088774.306500244] [tb3_robot]: [응급 evt-20261213-0002] looking → found
+[  87.1s]    log: [1797088774.343901483] [tb3_robot]: [응급 evt-20261213-0002] 이벤트 person_found evt-20261213-0002-03 {"posture": "lying", "surface": "floor", "activity": "stationary", "voice_response": "unknown"}
+[  87.1s]    log: [1797088774.454397158] [tb3_robot]: [응급 evt-20261213-0002] 사람 확인 (1.56, -0.45) → 촬영 시작
+[  87.1s]    log: [1797088774.499597537] [tb3_robot]: [응급 evt-20261213-0002] 사진 seq=1 대기열 (conf 0.908, 얼굴 O)
+[  87.1s]    log: [1797088774.510216122] [tb3_robot]: 사진 업로드 seq=1 7314cd29 (16KB)
+[  87.1s]    log: [1797088774.531064585] [tb3_robot]: [응급 evt-20261213-0002] 이벤트 capture_done evt-20261213-0002-04 {"total": 1, "face_photos": 1, "reason": "some_angles_unsafe", "skipped": ["+90deg_blocked", "-90deg_bl
+[  87.1s]    log: [1797088774.600537201] [tb3_robot]: [응급 evt-20261213-0002] 촬영 끝: 1장 (얼굴 1) reason=some_angles_unsafe
+[  87.1s] A6 이벤트 순서: emergency_started → arrived → person_found → capture_done
+[  87.1s] A6 사진 seq=1 16KB [640, 480] conf=0.908 bbox=[341, 266, 481, 352] room=bedroom 응급 시작 후 27.08s
+[  87.1s] A6 person_found evidence={'posture': 'lying', 'surface': 'floor', 'activity': 'stationary', 'voice_response': 'unknown'} target={'x': 1.557, 'y': -0.446}
+[  87.1s] A6 capture_done detail={'total': 1, 'face_photos': 1, 'reason': 'some_angles_unsafe', 'skipped': ['+90deg_blocked', '-90deg_blocked', '+180deg_blocked']}
+[  87.1s] A6 arrived pose=(1.098, 0.056) 좌표까지 0.71m
+[  88.6s] A6 end_emergency → completed None, mode=patrol event_id=None OK
+[  95.3s] === AN: 경로 A + 사람 없음 (거실 빈 좌표 (-0.5, 0.5))
+[ 173.6s]    log: [1797088783.597168875] [tb3_robot]: [영상] ffmpeg 없음(/home/apex737/tb3_tools/ffmpeg) → 송출 안 함 (tools/sim/install_stream_tools.sh)
+[ 173.6s]    log: [1797088783.822872980] [tb3_robot]: [응급 evt-20261213-0003] start → approaching
+[ 173.6s]    log: [1797088783.894741809] [tb3_robot]: [응급 evt-20261213-0003] 이동 (0.18, 0.32)
+[ 173.6s]    log: [1797088797.510783733] [tb3_robot]: [응급 evt-20261213-0003] approaching → looking
+[ 173.6s]    log: [1797088797.579773972] [tb3_robot]: [응급 evt-20261213-0003] 이벤트 arrived evt-20261213-0003-02 {"kind": "approach"}
+[ 173.6s]    log: [1797088803.150625036] [tb3_robot]: [응급 evt-20261213-0003] looking → spinning
+[ 173.6s]    log: [1797088803.209173002] [tb3_robot]: [응급 evt-20261213-0003] 사람 안 보임 → 제자리 360° 탐색
+[ 173.6s]    log: [1797088818.543519288] [tb3_robot]: [응급 evt-20261213-0003] spinning → alt_approaching
+[ 173.6s]    log: [1797088818.643069974] [tb3_robot]: [응급 evt-20261213-0003] 이동 (0.21, -0.21)
+[ 173.6s]    log: [1797088834.273708336] [tb3_robot]: [응급 evt-20261213-0003] alt_approaching → looking
+[ 173.6s]    log: [1797088834.317995284] [tb3_robot]: [응급 evt-20261213-0003] 이벤트 arrived evt-20261213-0003-03 {"kind": "search_point"}
+[ 173.6s]    log: [1797088839.869477089] [tb3_robot]: [응급 evt-20261213-0003] looking → alt_approaching
+[ 173.6s]    log: [1797088839.941128875] [tb3_robot]: [응급 evt-20261213-0003] 이동 (-0.24, -0.47)
+[ 173.6s]    log: [1797088855.499544676] [tb3_robot]: [응급 evt-20261213-0003] alt_approaching → looking
+[ 173.6s]    log: [1797088855.546342790] [tb3_robot]: [응급 evt-20261213-0003] 이벤트 arrived evt-20261213-0003-04 {"kind": "search_point"}
+[ 173.6s]    log: [1797088861.100026716] [tb3_robot]: [응급 evt-20261213-0003] looking → not_found
+[ 173.6s]    log: [1797088861.141253540] [tb3_robot]: [응급 evt-20261213-0003] 이벤트 person_not_found evt-20261213-0003-05 {"searched": [[0.25, 0.3], [0.18, -0.14], [-0.25, -0.45]], "spun": true}
+[ 173.6s] AN 이벤트 순서: emergency_started → arrived → arrived → arrived → person_not_found
+[ 173.6s] AN person_not_found detail={'searched': [[0.25, 0.3], [0.18, -0.14], [-0.25, -0.45]], 'spun': True} (78s)
+[ 174.7s] AN end_emergency → completed None, mode=patrol event_id=None OK
+[ 174.7s] AN 종료 후 capture_done detail={'total': 0, 'face_photos': 0, 'reason': 'person_not_found', 'skipped': []}
+[ 177.7s] === 결과 {'B6': True, 'A6': True, 'AN': True}

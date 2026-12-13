@@ -81,6 +81,10 @@ class VisionNode(Node):
         p('timezone', 'Asia/Seoul')
         p('publish_annotated', True)       # /vision/annotated/compressed (rqt_image_view 로 보기)
         p('record_path', '')               # 비우면 녹화 안 함. 예: ~/tb3_records/vision.mp4
+        p('capture_topic', '/vision/capture/compressed')   # 사진 후보: 사람 확정 검출 프레임 (Step 6). 비우면 안 냄
+        p('capture_max_fps', 3.0)
+        p('capture_size', [640, 480])      # 명세: 640x480 JPEG 품질 80
+        p('capture_quality', 80)
         g = lambda n: self.get_parameter(n).value   # noqa: E731
 
         self.tz = ZoneInfo(g('timezone'))
@@ -102,6 +106,11 @@ class VisionNode(Node):
         self.pub_vis = self.create_publisher(CompressedImage, '/vision/annotated/compressed', 2) \
             if g('publish_annotated') else None
         self.record_path = os.path.expanduser(g('record_path'))
+        self.pub_cap = self.create_publisher(CompressedImage, g('capture_topic'), 2) if g('capture_topic') else None
+        self.cap_period = 1.0 / g('capture_max_fps')
+        self.cap_size = tuple(int(v) for v in g('capture_size'))
+        self.cap_quality = int(g('capture_quality'))
+        self._cap_last = 0.0
         self.writer = None
 
         self._latest = None
@@ -151,11 +160,19 @@ class VisionNode(Node):
         obs = self.tracker.observation(now, observed_at=datetime.now(self.tz).isoformat(timespec='milliseconds'))
         obs.update(infer_ms=round(fr.infer_ms, 1), frame_conf=round(fr.conf, 3), frame_posture=fr.frame_posture,
                    variant=fr.variant, torso_deg=None if fr.torso_deg is None else round(fr.torso_deg, 1),
-                   image_size=[fr.width, fr.height], frame_box=fr.box,
+                   image_size=[fr.width, fr.height], frame_box=fr.box, frame_face_ok=bool(fr.face_ok),
                    # 영상이 찍힌 시각(ROS 시간, 시뮬은 sim time) → robot_node 가 그 시각의 로봇 위치로 사람 위치를 계산
                    image_stamp=msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9)
         self.pub.publish(String(data=json.dumps(obs)))
         self._last_done = now
+        if self.pub_cap is not None and fr.conf >= self.person_conf and now - self._cap_last >= self.cap_period:
+            # 사진 후보: 원본(주석 없는) 프레임. 영상 시각(stamp)이 같은 관찰의 frame_box·frame_face_ok 와 짝 → robot_node
+            self._cap_last = now
+            img = frame if (frame.shape[1], frame.shape[0]) == self.cap_size else cv2.resize(frame, self.cap_size)
+            cap = CompressedImage(format='jpeg')
+            cap.header.stamp = msg.header.stamp
+            cap.data = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, self.cap_quality])[1].tobytes()
+            self.pub_cap.publish(cap)
 
         if self.pub_vis is not None or self.record_path:
             vis = draw(frame, fr, obs, kp_ok=self.kp_ok, cand_conf=self.cand_conf, person_conf=self.person_conf)

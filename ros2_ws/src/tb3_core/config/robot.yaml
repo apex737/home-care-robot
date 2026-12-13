@@ -64,3 +64,26 @@ tb3_robot:
     moved_min_sec: 1.0                     # activity=moving 이 이만큼 이어져야 '움직임' → 응급 아님
     approach_if_farther: 1.0               # 사람까지 이보다 멀면 다가가서 관찰 (멀면 작게 찍혀 키포인트 떨림이 커짐)
     observe_dist: 0.7                      #   … 사람에서 이 거리까지
+
+    # ---- Step 6: 접근 정차·사람 확인·사진·영상
+    costmap_topic: /global_costmap/costmap # 접근점이 빈 곳인지 확인 (0~100, 99 = 로봇이 벽에 닿음)
+    approach_max_cost: 50                  # 접근점 비용 상한. 빈 점이 없으면 98 까지 완화
+    approach_tries: 3                      # 첫 접근점 후보 수 (nav_failed 마다 다음 후보)
+    search_dist: 1.0                       # 사람이 안 보이면: 360° 탐색 뒤 좌표 반경 이 거리 접근점
+    search_points: 2                       #   … 이만큼 → 그래도 없으면 person_not_found
+    look_sec: 4.0                          # 한 자리에서 사람을 찾는 시간
+    spin_speed: 0.5                        # 360° 탐색 각속도 rad/s
+    assess_sec: 3.0                        # 확인 뒤 자세가 바뀐 채 이만큼 → assessment_updated
+    photo_extra_max: 3                     # 추가 각도 사진 최대 (명세)
+    photo_total_sec: 60.0                  # 촬영 전체 상한 (명세)
+    photo_first_wait_sec: 6.0              # 첫 자리에서 얼굴 보이는 사진 기다림 (없으면 얼굴 없는 최고 신뢰도 사진)
+    photo_spot_wait_sec: 5.0
+    photo_dists: [0.7, 0.5]                # 추가 각도 자리 거리. 0.7 이 막히면 0.5 (전신 포기하고 근접)
+    capture_topic: /vision/capture/compressed
+    capture_keep_dir: ~/tb3_captures/pending   # 업로드 실패 사진 (Step 7 재전송 큐)
+    stream_enabled: true
+    stream_topic: /camera/image_raw        # 시뮬 raw. 실물 Pi: /camera/image_raw/compressed + stream_msg_type compressed
+    stream_msg_type: raw
+    ffmpeg: ~/tb3_tools/ffmpeg             # tools/sim/install_stream_tools.sh 로 설치 (sudo 불필요)
+    rtsp_base: rtsp://127.0.0.1:8554       # MediaMTX (노트북). 관제 WebRTC: http://<노트북>:8889/<stream_id>
+    stream_fps: 10

@@ -33,3 +33,7 @@ tb3_vision:
     timezone: Asia/Seoul
     publish_annotated: true       # /vision/annotated/compressed
     record_path: ''               # 예: ~/tb3_records/vision.mp4 (발표 자료용 녹화)
+    capture_topic: /vision/capture/compressed   # 사진 후보 (사람 확정 검출 프레임, 원본) → robot_node 가 골라 업로드
+    capture_max_fps: 3.0
+    capture_size: [640, 480]      # 명세 640x480 JPEG 품질 80
+    capture_quality: 80

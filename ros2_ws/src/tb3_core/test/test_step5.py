@@ -456,3 +456,131 @@ def test_disc_points():
     pts = disc_points((1.0, -0.5), radius=0.15, step=0.05)
     assert all(math.hypot(x - 1.0, y + 0.5) <= 0.15 + 1e-6 for x, y, _ in pts)
     assert (1.0, -0.5, 0.1) in pts and len(pts) == 29          # 7x7 격자 중 원 안
+
+
+# ---------------------------------------------------------------- Step 6: 접근점·응급 흐름
+from tb3_core.emergency import EmergencyFlow  # noqa: E402
+from tb3_core.geometry import approach_candidates  # noqa: E402
+
+
+def test_approach_candidates_free_nearest_and_separated():
+    # x < 0.5 쪽은 벽(100), 나머지 빈칸(0). 로봇은 (2, 0)
+    def cost(x, y):
+        return 100 if x < 0.5 else 0
+    c = approach_candidates((1.0, 0.0), (2.0, 0.0), 0.7, 3, cost)
+    assert len(c) == 3
+    assert abs(c[0][0] - 1.7) < 1e-6 and abs(c[0][1]) < 1e-6       # 로봇 쪽 가장 가까운 점
+    assert all(x >= 0.5 for x, _, _ in c)
+    ths = [math.atan2(y, x - 1.0) for x, y, _ in c]
+    assert all(abs(math.atan2(math.sin(a - b), math.cos(a - b))) >= math.radians(60) - 1e-6
+               for i, a in enumerate(ths) for b in ths[i + 1:])
+    assert abs(abs(c[0][2]) - math.pi) < 1e-6                        # 대상을 바라봄
+    assert approach_candidates((1.0, 0.0), (2.0, 0.0), 0.7, 3, lambda x, y: None) == []   # costmap 없음
+
+
+def _pick_fixed(pts):
+    return lambda target, dist, n, avoid=(): list(pts.get(dist, []))[:n]
+
+
+def _run_flow(fl, script, pick, t0=0.0, dt=0.2):
+    """script: [(초, nav_state, obs, pose)] → 모든 행동 목록"""
+    t, acts = t0, []
+    for sec, nav, o, pose in script:
+        for _ in range(int(round(sec / dt))):
+            acts += fl.step(t, nav_state=nav, obs=o, pose=pose, pick=pick)
+            t += dt
+    return acts
+
+
+SEEN = {'detected': True, 'confidence': 0.8, 'posture': 'lying', 'activity': 'stationary', 'frame_conf': 0.8}
+NONE = {'detected': False, 'confidence': None, 'posture': 'unknown', 'activity': 'unknown', 'frame_conf': 0.0}
+
+
+def _kinds(acts):
+    return [a[1] if a[0] == 'event' else a[0] for a in acts]
+
+
+def test_flow_path_a_approach_arrive_find():
+    pick = _pick_fixed({0.7: [(1.7, 0.0, math.pi)], 1.0: []})
+    fl = EmergencyFlow((1.0, 0.0))
+    acts = _run_flow(fl, [(0.2, 'idle', NONE, (0, 0, 0)), (2.0, 'moving', NONE, (1, 0, 0)),
+                          (0.2, 'arrived', NONE, (1.7, 0, math.pi)), (3.0, 'arrived', SEEN, (1.7, 0, math.pi))], pick)
+    assert _kinds(acts)[:4] == ['go_to', 'arrived', 'person_found', 'found']
+    pf = [a for a in acts if a[0] == 'event' and a[1] == 'person_found'][0][2]
+    assert pf['evidence'] == {'posture': 'lying', 'surface': 'unknown', 'activity': 'stationary',
+                              'voice_response': 'unknown'}
+    assert fl.phase == 'found' and ('found', (1.0, 0.0)) in acts
+
+
+def test_flow_nav_failed_tries_next_point():
+    pick = _pick_fixed({0.7: [(1.7, 0.0, math.pi), (1.0, 0.7, -math.pi / 2)], 1.0: []})
+    fl = EmergencyFlow((1.0, 0.0))
+    acts = _run_flow(fl, [(0.2, 'idle', NONE, (0, 0, 0)), (0.2, 'failed', NONE, (0, 0, 0)),
+                          (1.0, 'moving', NONE, (0, 0, 0))], pick)
+    gos = [a for a in acts if a[0] == 'go_to']
+    assert [g[1:3] for g in gos] == [(1.7, 0.0), (1.0, 0.7)]
+    assert 'nav_failed' in _kinds(acts)
+
+
+def test_flow_not_found_spins_then_alt_points_then_reports():
+    pick = _pick_fixed({0.7: [(1.7, 0.0, math.pi)], 1.0: [(2.0, 0.0, math.pi), (1.0, 1.0, -math.pi / 2)]})
+    fl = EmergencyFlow((1.0, 0.0))
+    yaw = [0.0]
+    t, acts = 0.0, []
+    for i in range(600):
+        a = fl.step(t, nav_state='idle' if i == 0 else 'arrived', obs=NONE, pose=(1.7, 0.0, yaw[0]), pick=pick)
+        if any(x[0] == 'spin' for x in a):
+            yaw[0] = math.atan2(math.sin(yaw[0] + 0.1), math.cos(yaw[0] + 0.1))   # 0.5rad/s × 0.2s
+        acts += a
+        t += 0.2
+        if fl.phase == 'not_found':
+            break
+    k = _kinds(acts)
+    assert k.count('go_to') == 3                                   # 첫 접근점 + 다른 접근점 2곳
+    assert k[-1] == 'person_not_found' and fl.phase == 'not_found'
+    assert k.count('spin') >= 60                                   # 2π / 0.1rad ≈ 63틱 (회전은 한 번만)
+    assert k.count('spin') < 80
+    assert acts[-1][2] == {}                                       # detail null (명세)
+    assert len(fl.visited) == 3 and fl.spun is True
+
+
+def test_flow_spin_stops_when_person_appears():
+    pick = _pick_fixed({0.7: [(1.7, 0.0, math.pi)], 1.0: []})
+    fl = EmergencyFlow((1.0, 0.0))
+    _run_flow(fl, [(0.2, 'idle', NONE, (0, 0, 0)), (0.2, 'arrived', NONE, (1.7, 0, 0)),
+                   (6.0, 'arrived', NONE, (1.7, 0, 0))], pick)
+    assert fl.phase == 'spinning'
+    acts = _run_flow(fl, [(0.2, 'arrived', SEEN, (1.7, 0, 0.3)), (3.0, 'arrived', SEEN, (1.7, 0, 0.3))], pick)
+    assert acts[0] == ('stop',) and fl.phase == 'found'
+
+
+def test_flow_path_b_found_immediately_and_assessment_update():
+    fl = EmergencyFlow((1.8, -0.5), known_person=True)
+    acts = fl.step(0.0, nav_state='idle', obs=SEEN, pose=(1.2, -0.2, 0), pick=None, ground=('floor', (1.8, -0.48)))
+    assert acts[0][1] == 'person_found' and acts[0][2]['evidence']['surface'] == 'floor'
+    stand = dict(SEEN, posture='standing', activity='moving')
+    assert _run_flow(fl, [(1.0, 'idle', stand, (1.2, -0.2, 0))], None, t0=1.0) == []   # 3초 전에는 갱신 안 함
+    acts = _run_flow(fl, [(3.0, 'idle', stand, (1.2, -0.2, 0))], None, t0=2.0)
+    ups = [a for a in acts if a[0] == 'event' and a[1] == 'assessment_updated']
+    assert len(ups) == 1 and ups[0][2]['evidence']['posture'] == 'standing'
+    assert ups[0][2]['evidence']['surface'] == 'floor'
+
+
+def test_approach_candidates_avoid_visited():
+    c = approach_candidates((0.0, 0.0), (1.0, 0.0), 1.0, 2, lambda x, y: 0, avoid=[(0.9, 0.1)])
+    assert all(math.hypot(x - 0.9, y - 0.1) >= 0.5 for x, y, _ in c) and len(c) == 2
+
+
+def test_approach_candidates_fill_when_spacing_too_strict():
+    # 반원만 비어 있음 → 60° 간격으로 3곳이 안 되면 0.5m 이상 떨어진 점으로 채움
+    def cost(x, y):
+        return 0 if y >= -1e-9 and x >= -1e-9 else 100
+    c = approach_candidates((0.0, 0.0), (1.0, 0.0), 1.0, 2, cost, sep_deg=120.0)
+    assert len(c) == 2 and math.hypot(c[0][0] - c[1][0], c[0][1] - c[1][1]) >= 0.5
+
+
+def test_flow_path_b_keeps_report_evidence_when_frame_unclear():
+    ev = {'posture': 'lying', 'surface': 'floor', 'activity': 'stationary', 'voice_response': 'unknown'}
+    fl = EmergencyFlow((1.8, -0.5), known_person=True, known_evidence=ev)
+    acts = fl.step(0.0, nav_state='idle', obs=NONE, pose=(1.2, -0.2, 0), pick=None)
+    assert acts[0][2]['evidence'] == ev
