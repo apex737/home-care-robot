@@ -128,7 +128,17 @@ def demo2a():
 def main():
     only = sys.argv[1].split(',') if len(sys.argv) > 1 else ['1', '2B', '2A']
     s5.OUT.clear()
-    ok = wait(lambda: hb() and hb()['mode'] == 'patrol', 120, step=1.0)
+    def ready():
+        try:
+            return hb() and hb()['mode'] == 'patrol'
+        except OSError:                  # Mock 서버가 아직 안 뜸 (demo.sh up 진행 중)
+            return False
+    if not ready():
+        say('로봇 순찰 시작을 기다리는 중... (demo.sh up 이 끝나야 함, 최대 3분)')
+    ok = wait(ready, 180, step=1.0)
+    if not ok:
+        say('준비 안 됨: 먼저 bash tools/sim/demo.sh up (다른 터미널에서 돌고 있으면 끝날 때까지 기다림)')
+        sys.exit(1)
     say(f'로봇 순찰 중 {"OK" if ok else "NG (demo.sh up 을 먼저)"}')
     names = {'1': '데모 1 평상시', '2B': '데모 2-B 순찰 중 발견', '2A': '데모 2-A mmWave 좌표'}
     for i, tag in enumerate(only):
