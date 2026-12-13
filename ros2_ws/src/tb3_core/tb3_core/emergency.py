@@ -31,6 +31,7 @@ class EmergencyConfig:
     spin_timeout_factor: float = 1.6   # 2π/spin_speed × 이만큼 지나면 회전 끝 (미끄러짐 대비)
     assess_sec: float = 3.0        # 확인 뒤 자세가 바뀐 채 이만큼 이어지면 assessment_updated
     upgrade_sec: float = 10.0      # 확인 뒤 바닥 누움 + 정지(로봇도 정지)가 이만큼 → ('upgrade',) (suspected → emergency)
+    dark_ratio: float = 0.5        # 찾아본 시간 중 이 비율 넘게 어두웠으면 person_not_found 이유 = too_dark (12/13 결정 3번)
 
 
 def evidence_from(obs, surface='unknown'):
@@ -63,6 +64,8 @@ class EmergencyFlow:
         self.still_lying_sec = 0.0           # 확인 뒤 바닥 누움 + 정지 누적 (격상 판단)
         self.upgraded = False
         self._last_t = None
+        self.search_ticks = 0                # 사람을 찾아본(looking·spinning) tick 수
+        self.dark_ticks = 0                  # 그중 영상이 너무 어두웠던 tick 수
 
     # ------------------------------------------------------------------
     def step(self, now, *, nav_state, obs, pose, pick, ground=None, still_floor_lying=False):
@@ -75,6 +78,9 @@ class EmergencyFlow:
         dt = 0.0 if self._last_t is None else max(0.0, min(now - self._last_t, 1.0))
         self._last_t = now
         surface, gpos = ground if ground else ('unknown', None)
+        if self.phase in ('looking', 'spinning'):
+            self.search_ticks += 1
+            self.dark_ticks += bool((obs or {}).get('too_dark'))
         if self.phase == 'start':
             if self.known:
                 return self._found(obs, surface, gpos or self.target, acts)
@@ -138,6 +144,9 @@ class EmergencyFlow:
         return acts                                       # not_found: 관제 해제(end_emergency) 기다림
 
     # ------------------------------------------------------------------
+    def too_dark(self):
+        return self.search_ticks > 0 and self.dark_ticks / self.search_ticks > self.cfg.dark_ratio
+
     def _hit(self, obs):
         o = obs or {}
         ok = bool(o.get('detected')) and (o.get('confidence') or 0.0) >= self.cfg.person_conf
@@ -172,7 +181,8 @@ class EmergencyFlow:
         if self.alt_left:
             return self._next_alt(acts)
         self.phase = 'not_found'
-        acts.append(('event', 'person_not_found', {}))      # 찾아본 자리(visited)·회전(spun)은 로봇 로그에만
+        # 찾아본 자리(visited)·회전(spun)은 로봇 로그에만. 어두워서 못 본 것은 '사람 없음'이 아니므로 이유를 붙인다
+        acts.append(('event', 'person_not_found', {'detail': {'reason': 'too_dark'}} if self.too_dark() else {}))
         return acts
 
     def _found(self, obs, surface, position, acts):

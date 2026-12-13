@@ -66,9 +66,9 @@
 
 | # | 값 | 어디에 | 뜻 |
 |---|---|---|---|
-| 3 | `person_not_found` detail `reason=too_dark` | events | 어두워 확인 불가. "사람 없음"이 아니다. 영상 송출은 유지 |
+| 3 | `person_not_found` detail `reason=too_dark` | events | 어두워 확인 불가. "사람 없음"이 아니다. 영상 송출은 유지. **로봇 쪽 구현됨 (12/13)**: 합의 전이라도 이미 보낸다 |
 | 3 | `observation_quality=unavailable`, `detected=null` | heartbeat (기존 값) | 영상이 너무 어두워 관찰 불가 |
-| 4 | `capture_done` `reason=privacy_zone` | events | 사진 금지 구역(욕실)이라 사진을 올리지 않음. 실시간 영상은 유지 |
+| 4 | `capture_done` `reason=privacy_zone` | events | 사진 금지 구역(욕실)이라 사진을 올리지 않음. 실시간 영상은 유지. **로봇 쪽 구현됨 (12/13)** (`capture_done` detail은 이미 `{total, reason}` 형식) |
 | 7 | 곁에 있던 다른 사람의 자세(서 있음·앉음·숙임) | `emergency_started` evidence 또는 detail | 쓰러진 사람 곁에 누가 있었음 |
 | 8 | `mode=charging` (기존 값), 이벤트 `battery_low`(새 type 후보) | heartbeat, events | 배터리 하한이라 순찰을 멈추고 충전 구역으로 감 |
 | 10 | `assessment_updated` detail `reason=robot_restarted` | events | 응급 중 재시작 뒤 같은 event_id로 이어 감 (E4) |

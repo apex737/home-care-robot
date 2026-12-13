@@ -40,7 +40,7 @@ from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import BatteryState, CameraInfo, CompressedImage, Image, LaserScan, PointCloud2
 from sensor_msgs_py import point_cloud2
-from std_msgs.msg import Header, String
+from std_msgs.msg import Bool, Header, String
 
 from tb3_core.captures import CaptureUploader
 from tb3_core.emergency import EmergencyConfig, EmergencyFlow, PhotoConfig, PhotoSession
@@ -55,6 +55,7 @@ from tb3_core.patrol import Patrol
 from tb3_core.policy import Finding, PolicyConfig, decide
 from tb3_core.spots import UNCERTAIN_DISMISS, SpotMemory
 from tb3_core.incident_store import IncidentStore
+from tb3_core.lights import Lights, is_night
 from tb3_nav.go_to import ARRIVED, GoTo
 from tb3_nav.go_to import FAILED as NAV_FAILED
 from tb3_nav.rooms import RoomMap
@@ -161,6 +162,12 @@ class RobotNode(Node):
         p('ffmpeg', '~/tb3_tools/ffmpeg')
         p('rtsp_base', 'rtsp://127.0.0.1:8554')            # MediaMTX (노트북). 관제는 WebRTC :8889/<stream_id>
         p('stream_fps', 10)
+        # 조명·촬영 LED (12/13 설계 결정 3번·4번). 실물은 Pi GPIO LED 모듈이 Bool 토픽을 구독
+        p('night_light_enabled', True)     # 경로 A + 야간이면 조명 켜고 출동 (순찰 중에는 켜지 않음)
+        p('night_start_hour', 22)          # 야간 시간대 (현지 시각, 자정 넘김 가능)
+        p('night_end_hour', 6)
+        p('light_topic', '/tb3/light')
+        p('rec_led_topic', '/tb3/rec_led')
         g = lambda name: self.get_parameter(name).value   # noqa: E731
 
         self.rooms = RoomMap.load(g('rooms_file'))
@@ -262,6 +269,14 @@ class RobotNode(Node):
         self.streamer = Streamer(ffmpeg=g('ffmpeg'), rtsp_base=g('rtsp_base'), fps=g('stream_fps'),
                                  logger=self._log_level)
         self._stream_sub = None
+        self.lights = Lights(night_light=g('night_light_enabled'))
+        self.night_hours = (g('night_start_hour'), g('night_end_hour'))
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=ReliabilityPolicy.RELIABLE)
+        self.light_pub = self.create_publisher(Bool, g('light_topic'), latched)
+        self.rec_led_pub = self.create_publisher(Bool, g('rec_led_topic'), latched)
+        for pub in (self.light_pub, self.rec_led_pub):
+            pub.publish(Bool(data=False))
         self.create_subscription(LaserScan, g('scan_topic'), self._on_scan, qos_profile_sensor_data)
         self.create_subscription(Twist, g('cmd_vel_topic'), self._on_cmd_vel, 10)
         self.obst_pub = self.create_publisher(PointCloud2, g('virtual_obstacle_topic'), 10)
@@ -507,7 +522,20 @@ class RobotNode(Node):
         elif self.mode == 'emergency':
             self._emergency_tick()
         self._publish_person_obstacle()
+        self._update_lights()
         self._poll_commands()
+
+    def _update_lights(self):
+        em = self.mode == 'emergency'
+        changes = self.lights.update(
+            emergency=em, source=self.incident.source if (em and self.incident) else None,
+            night=is_night(datetime.now(self.tz).hour, *self.night_hours),
+            dark=bool((self._fresh_obs() or {}).get('too_dark')))
+        for which, on in changes:
+            (self.light_pub if which == 'light' else self.rec_led_pub).publish(Bool(data=on))
+            name = '조명' if which == 'light' else '촬영 LED'
+            self.get_logger().info(f'[{name}] {"켬" if on else "끔"}'
+                                   + (f' (응급 {self.event_id})' if em else ''))
 
     def _publish_person_obstacle(self):
         """관찰·다시 보기·응급 중엔 사람 추정 위치 둘레를 점구름으로 계속 보낸다 (costmap 이 매 갱신 다시 표시).
@@ -950,6 +978,15 @@ class RobotNode(Node):
                     # 재시작 전에 이미 촬영을 끝냄 → 다시 찍지 않고 영상만 유지
                     self.get_logger().info(f'[응급 {self.event_id}] 사람 다시 확인 {self._fmt(a[1])} (촬영은 이미 끝남)')
                     continue
+                room = self.rooms.room_of(*a[1][:2])
+                if room in self.rooms.no_photo:
+                    # 12/13 결정 4번: 사진 금지 방(욕실) → 사진 없이 영상만. 이유를 남겨 관제가 '실패'로 오해하지 않게
+                    self.photo_done = True
+                    self._event('capture_done', {'detail': {'total': 0, 'reason': 'privacy_zone'}}, pose)
+                    self._save_incident()
+                    self.get_logger().info(f'[응급 {self.event_id}] 사람 확인 {self._fmt(a[1])} — {room} 은 사진 금지 '
+                                           f'→ 영상만 유지')
+                    continue
                 self.photo = PhotoSession(a[1], pose[:2] if pose else None, time.monotonic(), cfg=self.phcfg)
                 self.get_logger().info(f'[응급 {self.event_id}] 사람 확인 {self._fmt(a[1])} → 촬영 시작')
             elif kind == 'upload':
@@ -1049,6 +1086,7 @@ class RobotNode(Node):
         cam = 'unknown'
         if self._camera_last is not None:
             cam = 'ok' if time.monotonic() - self._camera_last < self.camera_stale_sec else 'error'
+        # 어두워서 못 보는 것은 고장이 아니다 (observation_quality=unavailable 로 이미 알림)
         nav = 'ok' if self.nav._client.server_is_ready() and self.error_reason is None else 'error'
         return {'camera': cam,
                 'navigation': nav,
@@ -1059,6 +1097,8 @@ class RobotNode(Node):
         if self._person_mono is None:
             return 'unknown'
         fresh = time.monotonic() - self._person_mono < self.person_stale_sec
+        if fresh and self.person_obs.get('too_dark'):
+            return 'ok'
         return 'ok' if fresh and self.person_obs.get('observation_quality') != 'unavailable' else 'error'
 
     def _send_heartbeat(self):

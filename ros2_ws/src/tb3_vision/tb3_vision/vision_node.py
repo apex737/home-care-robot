@@ -30,7 +30,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import CompressedImage, Image
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 
 from tb3_vision.pose_core import PoseDetector, draw
 from tb3_vision.posture import PostureTracker
@@ -64,6 +64,11 @@ class VisionNode(Node):
         p('min_conf', 0.10)
         p('cand_conf', 0.30)
         p('person_conf', 0.55)
+        p('dark_thresh', 35.0)
+        # 시뮬 전용 '밤': 1 보다 작으면 입력 영상을 이만큼 어둡게 + 잡음. 로봇이 조명(light_topic)을 켜면 원래 밝기.
+        # Gazebo 11 월드 조명을 바꾸는 대신 쓰는 흉내 (tools/sim/night). 실물·평상시는 1.0
+        p('sim_dark_gain', 1.0)
+        p('light_topic', '/tb3/light')             # 영상 평균 밝기(0~255) 중앙값이 이보다 낮으면 관찰 불가 (12/13 결정 3번)
         p('kp_ok', 0.5)
         p('torso_lying_deg', 35.0)
         p('aspect_lying', 1.25)
@@ -101,7 +106,7 @@ class VisionNode(Node):
                                       person_conf=g('person_conf'), cand_conf=g('cand_conf'),
                                       activity_sec=g('activity_sec'), moving_thresh=g('moving_thresh'),
                                       min_diag_px=g('min_diag_px'), hfov=g('camera_hfov'),
-                                      stale_sec=g('stale_sec'))
+                                      stale_sec=g('stale_sec'), dark_thresh=g('dark_thresh'))
         self.pub = self.create_publisher(String, '/person_observation', 10)
         self.pub_vis = self.create_publisher(CompressedImage, '/vision/annotated/compressed', 2) \
             if g('publish_annotated') else None
@@ -124,6 +129,12 @@ class VisionNode(Node):
             self.create_subscription(CompressedImage, g('image_topic'), self._on_image, qos_profile_sensor_data)
         else:
             self.create_subscription(Image, g('image_topic'), self._on_image, qos_profile_sensor_data)
+        self.sim_dark_gain = g('sim_dark_gain')
+        self._light_on = False
+        if self.sim_dark_gain < 1.0:
+            self.create_subscription(Bool, g('light_topic'), self._on_light, 10)
+            self.get_logger().warning(f'[시뮬 밤] 입력 영상 밝기 x{self.sim_dark_gain} (조명 켜지면 원래대로)')
+        self._rng = np.random.default_rng(0)
         self.create_timer(1.0 / g('max_fps'), self._process)
         self.create_timer(0.5, self._publish_if_stale)
         self.n, self.ms_sum, self.t_log = 0, 0.0, time.monotonic()
@@ -138,6 +149,17 @@ class VisionNode(Node):
         self._latest = msg
         self._latest_wall = time.monotonic()
         self._latest_yaw = self._yaw
+
+    def _on_light(self, msg):
+        if msg.data != self._light_on:
+            self.get_logger().info(f'[시뮬 밤] 로봇 조명 {"켬 → 원래 밝기" if msg.data else "끔 → 어둡게"}')
+        self._light_on = msg.data
+
+    def _sim_night(self, frame):
+        if self.sim_dark_gain >= 1.0 or self._light_on:
+            return frame
+        d = frame.astype(np.float32) * self.sim_dark_gain + self._rng.normal(0, 3, frame.shape)
+        return np.clip(d, 0, 255).astype(np.uint8)
 
     def _decode(self, msg):
         if isinstance(msg, CompressedImage):
@@ -154,6 +176,7 @@ class VisionNode(Node):
         except Exception as e:  # noqa: BLE001
             self.get_logger().error(f'영상 변환 실패: {e}', throttle_duration_sec=5.0)
             return
+        frame = self._sim_night(frame)
         fr = self.det.infer(frame)
         now = time.monotonic()
         self.tracker.update(fr, now, cam_yaw=cam_yaw)

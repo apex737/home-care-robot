@@ -29,6 +29,7 @@ tb3_vision:
     odom_topic: /odom             # 움직임 판정에서 카메라 회전을 빼는 데 씀. 웹캠·녹화 영상이면 '' (보정 안 함)
     camera_hfov: 0.942            # 카메라 수평 화각 rad (Pi 카메라 54°, 실물 실측 후 갱신)
     stale_sec: 2.0                # 영상이 이만큼 끊기면 observation_quality=unavailable
+    dark_thresh: 35.0             # 영상 평균 밝기(0~255) 중앙값이 이보다 낮으면 unavailable(too_dark). 웹캠 조도별 측정으로 조정
 
     timezone: Asia/Seoul
     publish_annotated: true       # /vision/annotated/compressed

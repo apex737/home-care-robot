@@ -330,3 +330,19 @@ def test_others_near_when_someone_beside_lying_person():
         t += 0.2
     o = tr.observation(t - 0.2)
     assert o['others_near'] is False and o['others_posture'] is None
+
+
+def test_too_dark_is_unavailable_not_absent():
+    from tb3_vision.posture import PostureTracker
+    tr = PostureTracker(window_sec=2.0, dark_thresh=35.0)
+    t = 0.0
+    for _ in range(12):
+        tr.update({'conf': 0.0, 'frame_posture': None, 'kps': 0, 'box': None, 'brightness': 12.0}, t)
+        t += 0.2
+    o = tr.observation(t - 0.2)
+    assert o['too_dark'] and o['detected'] is None and o['observation_quality'] == 'unavailable'
+    for _ in range(12):
+        tr.update({'conf': 0.0, 'frame_posture': None, 'kps': 0, 'box': None, 'brightness': 120.0}, t)
+        t += 0.2
+    o = tr.observation(t - 0.2)
+    assert not o['too_dark'] and o['detected'] is False and o['observation_quality'] == 'valid'

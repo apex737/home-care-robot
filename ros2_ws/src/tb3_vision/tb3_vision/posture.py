@@ -18,7 +18,9 @@
   - posture: lying 확정이면 lying, 아니면 창 안 다수결(standing/sitting), 근거 부족하면 unknown
   - activity: 최근 activity_sec 동안 사람이 계속 잡혔을 때, 창 앞·뒤 절반의 키포인트 중앙 위치 이동량
     (bbox 대각선으로 정규화)이 moving_thresh 미만이면 stationary (_activity 설명 참고). 로봇이 움직이는 중이면 의미 없음 → 로봇이 정지했을 때만 쓴다(Step 5)
-  - observation_quality: unavailable(카메라 영상 없음) / occluded(사람 후보는 있는데 키포인트 부족) / valid
+  - observation_quality: unavailable(카메라 영상 없음·너무 어두움) / occluded(사람 후보는 있는데 키포인트 부족) / valid
+  - too_dark (내부용, 12/13 설계 결정 3번): 창 안 영상 평균 밝기 중앙값 < dark_thresh → unavailable, detected None.
+    어두워서 못 본 것을 '사람 없음(detected=false)'으로 보고하면 관제를 거짓으로 안심시킨다
   - detected: 관찰 불가면 None, 유효 관찰에서 미발견이면 False
   - others_near (내부용, 12/13 설계 결정 7번): 주 대상 곁에 다른 확정 사람이 있음. 창 안 사람 프레임의
     others_ratio(30%) 이상에서, 다른 사람 박스가 주 대상 박스와 겹치거나 near_ratio×대각선 안으로 가까움.
@@ -43,7 +45,7 @@ def _box_gap(a, b):
 class PostureTracker:
     def __init__(self, window_sec=2.0, lying_ratio=0.7, detect_ratio=0.3, person_conf=0.55, cand_conf=0.30,
                  min_kps=6, activity_sec=1.5, moving_thresh=0.05, stale_sec=2.0, min_frames=4,
-                 min_diag_px=200.0, hfov=0.942, near_ratio=0.25, others_ratio=0.3):
+                 min_diag_px=200.0, hfov=0.942, near_ratio=0.25, others_ratio=0.3, dark_thresh=35.0):
         self.window_sec = window_sec
         self.hfov = hfov                      # 카메라 수평 화각 (rad). 회전 보정에 씀
         self.lying_ratio = lying_ratio
@@ -55,6 +57,7 @@ class PostureTracker:
         self.moving_thresh = moving_thresh
         self.min_diag_px = min_diag_px
         self.stale_sec = stale_sec
+        self.dark_thresh = dark_thresh        # 영상 평균 밝기(0~255) 중앙값이 이보다 낮으면 관찰 불가
         self.near_ratio = near_ratio
         self.others_ratio = others_ratio
         self.min_frames = min_frames          # 창 안 프레임이 이보다 적으면 확정하지 않음 (입력이 너무 느릴 때)
@@ -74,7 +77,7 @@ class PostureTracker:
         self.frames.append({'t': t, 'conf': g('conf', 0.0) or 0.0, 'posture': g('frame_posture', 'unknown'),
                             'kps': g('kps', 0) or 0, 'kx': g('kx'), 'kc': g('kc'), 'box': g('box'),
                             'face_ok': bool(g('face_ok', False)), 'yaw': cam_yaw, 'width': g('width'),
-                            'others': g('others') or []})
+                            'others': g('others') or [], 'brightness': g('brightness')})
         if self.first_t is None:
             self.first_t = t
         self.last_t = t
@@ -88,10 +91,16 @@ class PostureTracker:
                # 아래는 인터페이스 밖 내부용 (상태기계·디버그)
                'candidate': False, 'lying_ratio': 0.0, 'cand_lying_ratio': 0.0, 'lying_confirmed': False,
                'face_ok': False, 'box': None, 'frames': 0, 'observed_sec': 0.0,
-               'others_near': False, 'others_posture': None}
+               'others_near': False, 'others_posture': None, 'too_dark': False, 'brightness': None}
         if self.last_t is None or now_t - self.last_t > self.stale_sec:
             return out                      # 카메라 영상이 끊김 → 관찰 불가
         win = [f for f in self.frames if f['t'] > self.last_t - self.window_sec]
+        bs = sorted(f['brightness'] for f in win if f['brightness'] is not None)
+        if bs:
+            out['brightness'] = bs[len(bs) // 2]
+            if out['brightness'] < self.dark_thresh:
+                out.update(too_dark=True, observed_at=observed_at)
+                return out                  # 너무 어두움 → 관찰 불가 (detected None)
         n = len(win)
         observed = self.last_t - self.first_t
         out.update(frames=n, observed_sec=round(observed, 2), observed_at=observed_at)

@@ -60,3 +60,10 @@ def test_goal_yaw_optional():
     assert r.goal_of('b') == (1.0, 2.0, None)
     assert r.goal_of('c') == (1.0, 2.0, 0.5)
     assert r.goal_of('zzz') is None
+
+
+def test_no_photo_rooms():
+    r = RoomMap({'rooms': {'bathroom': [[0, 0], [1, 0], [1, 1], [0, 1]]}, 'no_photo_rooms': ['bathroom']})
+    assert r.room_of(0.5, 0.5) in r.no_photo
+    assert RoomMap({}).no_photo == set()
+    assert RoomMap.load(ROOMS_YAML).no_photo == {'bathroom'}

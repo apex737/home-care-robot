@@ -97,3 +97,9 @@ tb3_robot:
     ffmpeg: ~/tb3_tools/ffmpeg             # tools/sim/install_stream_tools.sh 로 설치 (sudo 불필요)
     rtsp_base: rtsp://127.0.0.1:8554       # MediaMTX (노트북). 관제 WebRTC: http://<노트북>:8889/<stream_id>
     stream_fps: 10
+    # 조명·촬영 LED (12/13 설계 결정 3번·4번). Bool 토픽 → 실물은 Pi GPIO LED 모듈 (구매 전)
+    night_light_enabled: true      # 경로 A + 야간(시간대 또는 영상 어두움)이면 조명 켜고 출동. 순찰 중에는 켜지 않음
+    night_start_hour: 22
+    night_end_hour: 6
+    light_topic: /tb3/light
+    rec_led_topic: /tb3/rec_led    # 응급 시작~종료 동안 켬 (촬영 중 표시)

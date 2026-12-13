@@ -59,6 +59,7 @@ class FrameResult:
     face_ok: bool = False             # 코 + 눈 1 + 귀 1 (사진 유효 조건, Step 6)
     confs: dict = field(default_factory=dict)   # 방향별 conf
     others: list = field(default_factory=list)  # 주 대상 말고 확정(person_conf) 사람들 [{conf, box, posture}]
+    brightness: float = None          # 영상 평균 밝기 0~255 (어두움 판단, 12/13 설계 결정 3번)
     infer_ms: float = 0.0
     width: int = 0
     height: int = 0
@@ -115,6 +116,12 @@ def classify(kc, kx, box, kp_ok=0.5, torso_lying_deg=35.0, aspect_lying=1.25,
         posture = 'lying' if aspect > aspect_lying else 'unknown'
     face_ok = bool(kc[NOSE] >= kp_ok and max(kc[LEYE], kc[REYE]) >= kp_ok and max(kc[LEAR], kc[REAR]) >= kp_ok)
     return posture, torso, thigh, float(aspect), face_ok, int((np.asarray(kc) >= kp_ok).sum())
+
+
+def brightness(frame):
+    """영상 평균 밝기 (0~255). 1/8 로 줄여서 계산 (프레임당 1ms 미만)."""
+    small = cv2.resize(frame, (max(1, frame.shape[1] // 8), max(1, frame.shape[0] // 8)), interpolation=cv2.INTER_AREA)
+    return round(float(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).mean()), 1)
 
 
 def iou(a, b):
@@ -196,7 +203,8 @@ class PoseDetector:
                 confs[name] = max((p['conf'] for p in ps), default=0.0)
                 people += ps
         fr = FrameResult(confs={k: round(v, 3) for k, v in confs.items()},
-                         infer_ms=(time.perf_counter() - t0) * 1000, width=W, height=H)
+                         infer_ms=(time.perf_counter() - t0) * 1000, width=W, height=H,
+                         brightness=brightness(frame))
         main, others = select_people(people, self.cand_conf, self.person_conf)
         if main is None:
             return fr

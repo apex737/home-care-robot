@@ -38,6 +38,8 @@ class RoomMap:
                       for k, v in (data.get('room_goals') or {}).items()}
         self.lying_zones = {k: [tuple(p) for p in v]
                             for k, v in (data.get('lying_allowed_zones') or {}).items()}
+        # 사진 금지 방 (12/13 설계 결정 4번: 욕실). 응급 중에도 사진은 올리지 않고 실시간 영상만 유지
+        self.no_photo = set(data.get('no_photo_rooms') or [])
 
     @classmethod
     def load(cls, path):
