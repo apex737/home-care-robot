@@ -14,6 +14,12 @@
 #   bash tools/sim/demo.sh log             # 로봇 판단 로그 따라 보기 (Ctrl+C 로 빠져나옴)
 #   bash tools/sim/demo.sh down            # 전부 끄기
 # 로그: $TB3_SIM_OUT/ros_logs (기본 ~/tb3_sim_out). up 은 시작 전에 killgz 로 ROS/Gazebo 를 모두 정리한다.
+if [ ! -f /opt/ros/humble/setup.bash ]; then
+  echo "ROS 2 가 없는 셸입니다 (Git Bash?). WSL 터미널에서 실행하세요:"
+  echo "  wsl -d Ubuntu-22.04"
+  echo "  cd /mnt/c/work/SSAFY_FINAL && bash tools/sim/demo.sh ${1:-up}"
+  exit 1
+fi
 HERE=$(cd "$(dirname "$0")" && pwd)
 export TB3_SIM_OUT=${TB3_SIM_OUT:-$HOME/tb3_sim_out}; S=$TB3_SIM_OUT; mkdir -p $S
 B="bash $HERE/bg.sh"
