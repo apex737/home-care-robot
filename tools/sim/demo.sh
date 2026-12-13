@@ -1,7 +1,10 @@
 #!/bin/bash
 # Step 5 시연 (WSL, 화면 있음). Gazebo + RViz + 로봇 카메라 판정 화면을 띄우고 장면을 하나씩 건다.
 #
-#   bash tools/sim/demo.sh up              # 전부 띄우기 (Gazebo GUI, RViz, 판정 화면, NAV2, 비전, Mock 서버, 로봇)
+#   bash tools/sim/demo.sh up              # 전부 띄우기 (Gazebo GUI, RViz, 판정 화면, NAV2, 비전, Mock 서버, MediaMTX, 로봇)
+#                                          #   DEMO_GUI=false 면 화면 없이 (리허설 확인용)
+#   bash tools/sim/demo.sh scenario [1,2B,2A]  # 데모 1·2 자동 진행 + 자막 (step/demo_scenario.md)
+#   bash tools/sim/demo.sh watch           # 응급 영상 보기 (MediaMTX 경로를 ffplay 대신 브라우저로: 주소 출력)
 #   bash tools/sim/demo.sh side            # 침실 바닥에 옆으로 누운 마네킹 → 다가가 관찰 → 10초 → 신고 (경로 B)
 #   bash tools/sim/demo.sh headon          # 거실에 머리가 로봇 쪽인 마네킹 → 정면에선 안 보임 → 다시 보기 → 신고 (능동 인지)
 #   bash tools/sim/demo.sh bed             # 침대 위 누움 → 신고 안 함
@@ -26,22 +29,27 @@ case "$1" in
   up)
     bash $HERE/../killgz.sh | tail -1
     (cd ~/ros2_ws && colcon build --symlink-install 2>&1 | tail -1)
-    rm -f $S/ros_logs/{sim,nav,vision,mock,robot,view}.log ~/.tb3/event_ids.json
-    $B start sim ros2 launch tb3_home sim_home.launch.py gui:=true
+    G=${DEMO_GUI:-true}
+    rm -f $S/ros_logs/{sim,nav,vision,mock,robot,view,mtx}.log ~/.tb3/event_ids.json ~/.tb3/outbox.db*
+    $B start sim ros2 launch tb3_home sim_home.launch.py gui:=$G
     for i in $(seq 1 70); do grep -qE "Spawn status|Spawn service failed" $S/ros_logs/sim.log 2>/dev/null && break; sleep 2; done
     sleep 3
-    $B start nav ros2 launch tb3_nav nav.launch.py rviz:=true
+    $B start nav ros2 launch tb3_nav nav.launch.py rviz:=$G
     for i in $(seq 1 30); do [ "$(grep -c 'Managed nodes are active' $S/ros_logs/nav.log)" -ge 2 ] && break; sleep 2; done
     ros2 launch tb3_home spawn_figure.launch.py pose:=standing x:=5 y:=5 name:=warm >/dev/null 2>&1   # 메시 미리 로드
     ros2 service call /delete_entity gazebo_msgs/srv/DeleteEntity "{name: warm}" >/dev/null 2>&1
     $B start vision ros2 launch tb3_vision vision.launch.py
     for i in $(seq 1 60); do grep -q "person_observation" $S/ros_logs/vision.log 2>/dev/null && break; sleep 2; done
-    $B start view ros2 run rqt_image_view rqt_image_view /vision/annotated/compressed
+    [ "$G" = true ] && $B start view ros2 run rqt_image_view rqt_image_view /vision/annotated/compressed
+    [ -x $HOME/tb3_tools/mediamtx ] && $B start mtx $HOME/tb3_tools/mediamtx $HOME/tb3_tools/mediamtx.yml
     $B start mock python3 -u $HERE/../../mock_server/mock_server.py --quiet 30
     sleep 1
     $B start robot ros2 launch tb3_core robot.launch.py
-    echo "준비 완료: Gazebo · RViz · 판정 화면(rqt_image_view). 로봇이 거실↔침실 순찰을 시작합니다."
+    echo "준비 완료: Gazebo · RViz · 판정 화면(rqt_image_view) · MediaMTX. 로봇이 거실↔침실 순찰을 시작합니다."
     ;;
+  scenario) python3 -u $HERE/demo_scenario.py ${2:-1,2B,2A} ;;
+  watch)  sid=$(curl -s http://127.0.0.1:9997/v3/paths/list | python3 -c "import sys,json; i=[p['name'] for p in json.load(sys.stdin)['items'] if p.get('ready')]; print(i[-1] if i else '')")
+          [ -n "$sid" ] && echo "윈도우 브라우저에서 열기: http://localhost:8889/$sid" || echo "송출 중인 영상 없음 (응급 중에만)" ;;
   side)   figure lying_side 1.85 -0.45 3.1416 ;;
   headon) figure lying_side -0.75 0.0 0.0 ;;
   bed)    figure lying_side 1.775 0.70 1.5708 0.15 ;;
@@ -49,6 +57,6 @@ case "$1" in
   mmwave) curl -s -X POST $MOCK/mock/command -d "{\"command\":\"simulate_mmwave\",\"parameters\":{\"x\":${2:-1.5},\"y\":${3:-0.0}},\"ttl\":30}"; echo ;;
   end)    curl -s -X POST $MOCK/mock/command -d '{"command":"end_emergency","event_id":"current","ttl":30}'; echo ;;
   log)    tail -n 30 -f $S/ros_logs/robot.log | grep --line-buffered -E "경로|정책|응급|명령|순찰" | sed -u 's/.*\[tb3_robot\]: //' ;;
-  down)   for n in robot mock view vision nav sim; do $B stop $n >/dev/null 2>&1; done; bash $HERE/../killgz.sh | tail -1 ;;
+  down)   for n in robot mock mtx view vision nav sim; do $B stop $n >/dev/null 2>&1; done; bash $HERE/../killgz.sh | tail -1 ;;
   *)      sed -n '2,15p' "$0" ;;
 esac

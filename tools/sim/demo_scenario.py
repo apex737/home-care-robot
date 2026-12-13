@@ -1,0 +1,126 @@
+"""데모 1·2 시나리오 자동 진행 (시뮬 리허설·백업 영상 녹화용). step/demo_scenario.md 의 순서 그대로.
+
+    bash tools/sim/demo.sh up          # 먼저 전부 띄우기 (Gazebo GUI·RViz·판정 화면·MediaMTX)
+    bash tools/sim/demo.sh scenario    # 이 스크립트: 데모 1 → 데모 2-B → 데모 2-A
+    bash tools/sim/demo.sh scenario 2A # 한 장면만 (1 / 2B / 2A)
+
+화면에 [자막] 줄을 내보낸다 (녹화할 때 그대로 자막·내레이션으로 씀). 마지막에 장면별 통과 여부.
+결과: $TB3_SIM_OUT/demo_scenario.txt
+"""
+import importlib.util
+import json
+import os
+import sys
+import time
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_spec = importlib.util.spec_from_file_location('s5', os.path.join(HERE, 'step5_sim_test.py'))
+s5 = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(s5)
+say, post, hb, events, wait, spawn, delete, end_emergency = (
+    s5.say, s5.post, s5.hb, s5.events, s5.wait, s5.spawn, s5.delete, s5.end_emergency)
+
+# 장면 배치 (시뮬 아레나 좌표, m). 실물은 12/21 에 잰 좌표로 바꾼다
+B_FIGURE = ('lying_side', 1.85, -0.45, 3.1416)       # 침실 바닥 (침대 밖)
+A_FIGURE = ('lying_side', -0.60, 0.60, 0.0)          # 거실 구석 바닥
+A_COORD = (-0.50, 0.50)                              # mmWave 좌표 (사람에서 약 0.14m 어긋남)
+VIDEO_HOLD_SEC = 8.0                                 # 사진이 끝난 뒤 실시간 영상을 보여 주는 시간
+RESULT = {}
+
+
+def caption(text):
+    say(f'[자막] {text}')
+
+
+def stream_alive(sid):
+    try:
+        with urllib.request.urlopen('http://127.0.0.1:9997/v3/paths/list', timeout=2) as r:
+            return any(it.get('name') == sid and it.get('ready') for it in json.loads(r.read()).get('items', []))
+    except OSError:
+        return None
+
+
+def ev_of(eid):
+    return [e for e in events() if e.get('event_id') == eid]
+
+
+def emergency_part(tag, n0, timeout):
+    """emergency_started 를 기다렸다가 사람 확인·사진·영상·해제·순찰 복귀까지. 통과 여부를 돌려준다."""
+    st = wait(lambda: [e for e in events()[n0:] if e['type'] == 'emergency_started'], timeout, step=0.5)
+    if not st:
+        say(f'{tag} emergency_started 없음 NG')
+        return False
+    e = st[0]
+    eid, sid = e['event_id'], (e.get('detail') or {}).get('stream_id')
+    caption(f'응급 시작 {eid}: source={e["source"]}, severity={e["severity"]} → 관제 화면 알림')
+    alive = wait(lambda: stream_alive(sid), 15) if sid else None
+    caption(f'실시간 영상 {"송출 중 (관제에서 WebRTC 로 열기 http://<노트북>:8889/" + sid + ")" if alive else "없음"}')
+    found = wait(lambda: [x for x in ev_of(eid) if x['type'] in ('person_found', 'person_not_found')], 150, step=0.5)
+    if found:
+        f = found[0]
+        caption(f'{"사람 확인" if f["type"] == "person_found" else "사람 못 찾음"}: evidence={f.get("evidence")}')
+    done = wait(lambda: [x for x in ev_of(eid) if x['type'] == 'capture_done'], 90, step=1.0)
+    if done:
+        caption(f'현장 사진 전송 끝: {done[0].get("detail")}')
+    time.sleep(VIDEO_HOLD_SEC)
+    caption('담당자가 관제 화면에서 응급 해제 → end_emergency')
+    end_emergency(tag)
+    back = wait(lambda: hb() and hb()['mode'] == 'patrol' and hb()['event_id'] is None, 20)
+    seq = [x['type'] for x in ev_of(eid)]
+    caption(f'순찰 복귀 {"OK" if back else "NG"}. 이벤트: {" → ".join(seq)}')
+    return bool(found and found[0]['type'] == 'person_found' and done and back and 'emergency_ended' in seq
+                and (alive or sid is None))
+
+
+def demo1():
+    caption('데모 1 · 평상시: 로봇이 거실↔침실을 순찰하며 위치·관찰 상태를 관제 화면에 보낸다')
+    rooms = set()
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 40:
+        h = hb()
+        if h:
+            rooms.add(h['room'])
+        time.sleep(1.0)
+    h = hb()
+    caption(f'heartbeat: mode={h["mode"]}, room={h["room"]}, nav_state={h["nav_state"]}, '
+            f'사람 detected={h["person"]["detected"]} — 40초 동안 지나간 방 {sorted(r for r in rooms if r)}')
+    RESULT['1'] = h['mode'] == 'patrol' and {'living', 'bedroom'} <= rooms
+
+
+def demo2b():
+    caption('데모 2-B · 순찰 중 발견: 침실 바닥에 인형이 쓰러져 있다')
+    n0 = len(events())
+    spawn(*B_FIGURE)
+    caption('로봇이 누운 사람을 보고 멈춰 10초 관찰 → 움직임이 없으면 응급')
+    RESULT['2B'] = emergency_part('2B', n0, 150)
+    delete()
+    time.sleep(3)
+
+
+def demo2a():
+    caption('데모 2-A · mmWave 좌표: 거실 구석에 쓰러짐. 관제 화면 데모 버튼이 좌표를 보낸다')
+    spawn(*A_FIGURE)
+    n0 = len(events())
+    post('/mock/command', {'command': 'simulate_mmwave', 'parameters': {'x': A_COORD[0], 'y': A_COORD[1]},
+                           'ttl': 30})
+    caption(f'좌표 ({A_COORD[0]}, {A_COORD[1]}) 수신 → 순찰 멈춤 → 0.7m 접근점으로 이동해 사람 확인')
+    RESULT['2A'] = emergency_part('2A', n0, 15)
+    delete()
+    time.sleep(3)
+
+
+def main():
+    only = sys.argv[1].split(',') if len(sys.argv) > 1 else ['1', '2B', '2A']
+    s5.OUT.clear()
+    ok = wait(lambda: hb() and hb()['mode'] == 'patrol', 120, step=1.0)
+    say(f'로봇 순찰 중 {"OK" if ok else "NG (demo.sh up 을 먼저)"}')
+    for tag in only:
+        {'1': demo1, '2B': demo2b, '2A': demo2a}[tag]()
+    say(f'=== 결과 {RESULT}')
+    with open(os.path.join(s5.S, 'demo_scenario.txt'), 'w', encoding='utf-8') as f:
+        f.write('\n'.join(s5.OUT) + '\n')
+
+
+if __name__ == '__main__':
+    main()

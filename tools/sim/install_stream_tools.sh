@@ -17,9 +17,9 @@ if [ ! -x mediamtx ]; then
   curl -sL -o mtx.tar.gz \
     "https://github.com/bluenviron/mediamtx/releases/download/$MTX_VERSION/mediamtx_${MTX_VERSION}_linux_amd64.tar.gz"
   tar xzf mtx.tar.gz mediamtx mediamtx.yml && rm mtx.tar.gz
-  # 관리 API 켜기 (시험 스크립트가 경로에 송출자가 붙었는지 확인)
-  sed -i 's/^api: no/api: yes/' mediamtx.yml
 fi
+# 관리 API 켜기 (시험 스크립트가 경로에 송출자가 붙었는지 확인). v1.x 설정은 'api: false', 예전 설정은 'api: no'
+sed -i -E 's/^api: (no|false)$/api: yes/' mediamtx.yml
 ./mediamtx --version 2>/dev/null || true
 if [ ! -x ffmpeg ]; then
   python3 -m pip install --user -q imageio-ffmpeg
