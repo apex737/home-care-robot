@@ -659,18 +659,18 @@ class RobotNode(Node):
             if d.skill == 'approach':
                 ax, ay, yaw = point_toward(f.position, pose[:2], self.observe_dist)
                 if self._spot_ok(ax, ay):
-                    self.patrol.stop()
-                    self.finding = f
-                    f.approached = True
-                    f.phase = 'approaching'
-                    self._repo_goals = [(ax, ay, yaw)]
-                    self.sub = 'repositioning'
-                    self.get_logger().info(
-                        f'[경로 B] {d.reason}: {o.get("frame_posture")} conf={o.get("frame_conf")} 거리 '
-                        f'{f.distance:.2f}m 위치={self._fmt(f.position)} → 다가가서 관찰 ({ax:.2f}, {ay:.2f})')
-                    self._next_reposition_goal(f, now)
+                    self._approach_to_observe(f, (ax, ay, yaw), d.reason, o, now)
                     return
                 d = type(d)('stop_and_observe', d.reason)       # 접근점이 벽·구역에 걸리면 이 자리에서
+            if d.skill == 'stop_and_observe' and pose is not None and f.position is not None:
+                # 지금 자리가 벽·문틀에 붙은 곳(costmap 팽창 영역)이면 거기 서서 관찰하지 않는다 — 응급 내내 그 자리에
+                # 머물러 문틀에 낀 것처럼 보임 (12/13 데모 리허설). 사람 둘레 빈 관찰점으로 옮긴다
+                c = self._cost(pose[0], pose[1])
+                if c is not None and c > self.approach_max_cost:
+                    cand = [g for g in self._pick(f.position, self.observe_dist, 3) if self._spot_ok(g[0], g[1])]
+                    if cand:
+                        self._approach_to_observe(f, cand[0], f'{d.reason}, 좁은 자리(cost {c})', o, now)
+                        return
             if d.skill == 'stop_and_observe':
                 self.patrol.stop()
                 self._hold_still()
@@ -780,6 +780,18 @@ class RobotNode(Node):
         x, y, yaw = self._repo_goals.pop(0)
         self.get_logger().info(f'[경로 B] 다시 보기: ({x:.2f}, {y:.2f}) 에서 사람 {self._fmt(f.position)} 쪽 바라봄')
         self.nav.go_to((x, y), yaw=yaw)
+
+    def _approach_to_observe(self, f, goal, reason, o, now):
+        self.patrol.stop()
+        self.finding = f
+        f.approached = True
+        f.phase = 'approaching'
+        self._repo_goals = [goal]
+        self.sub = 'repositioning'
+        self.get_logger().info(
+            f'[경로 B] {reason}: {o.get("frame_posture")} conf={o.get("frame_conf")} 거리 '
+            f'{f.distance:.2f}m 위치={self._fmt(f.position)} → 다가가서 관찰 ({goal[0]:.2f}, {goal[1]:.2f})')
+        self._next_reposition_goal(f, now)
 
     def _spot_ok(self, x, y):
         m = self.wall_clearance
