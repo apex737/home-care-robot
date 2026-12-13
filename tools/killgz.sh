@@ -6,6 +6,8 @@
 #   2) gzserver / gzclient (포트 11345 를 잡고 남아 있으면 다음 실행이 "Address already in use" 로 꼬임)
 #   3) /opt/ros/humble, ~/ros2_ws/install 에서 실행된 노드 (rviz2, slam_toolbox, nav2, map_server ...)
 #   4) ros2 daemon (죽은 노드가 `ros2 node list` 에 계속 보이는 원인)
+#   6) 시험용 Mock 서버(mock_server.py)·MediaMTX — ROS 가 아니라서 남으면 다음 실행의 포트(8080·8554)를 잡고
+#      예전 이벤트를 쥔 채 남음 → 새 로봇의 event_id 와 겹쳐 409 (12/13 데모 리허설에서 발견)
 #   5) Fast DDS 공유메모리 파일 /dev/shm/fastrtps_* (비정상 종료 시 남아 통신이 안 되는 원인)
 #
 # 사용: killgz       정리
@@ -13,7 +15,7 @@
 set -u
 DRY=0; [ "${1:-}" = "-n" ] && DRY=1
 
-PATTERN='gzserver|gzclient|ros2 launch|ros2 run|ros2 action|ros2 topic|ros2 service|/opt/ros/humble/|/ros2_ws/install/'
+PATTERN='gzserver|gzclient|ros2 launch|ros2 run|ros2 action|ros2 topic|ros2 service|/opt/ros/humble/|/ros2_ws/install/|mock_server/mock_server\.py|tb3_tools/mediamtx'
 
 list_pids() {  # 자기 자신과 부모 셸은 제외
     pgrep -f "$PATTERN" | grep -vx -e "$$" -e "$PPID" || true

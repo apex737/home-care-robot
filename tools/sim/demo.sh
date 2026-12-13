@@ -36,7 +36,8 @@ case "$1" in
     bash $HERE/../killgz.sh | tail -1
     (cd ~/ros2_ws && colcon build --symlink-install 2>&1 | tail -1)
     G=${DEMO_GUI:-true}
-    rm -f $S/ros_logs/{sim,nav,vision,mock,robot,view,mtx}.log ~/.tb3/event_ids.json ~/.tb3/outbox.db*
+    # event_ids.json 은 지우지 않는다: 번호가 계속 올라가야 관제(Mock)에 남은 예전 사고와 안 겹침
+    rm -f $S/ros_logs/{sim,nav,vision,mock,robot,view,mtx}.log ~/.tb3/outbox.db*
     $B start sim ros2 launch tb3_home sim_home.launch.py gui:=$G
     for i in $(seq 1 70); do grep -qE "Spawn status|Spawn service failed" $S/ros_logs/sim.log 2>/dev/null && break; sleep 2; done
     sleep 3
