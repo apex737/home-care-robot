@@ -40,6 +40,11 @@ class RoomMap:
                             for k, v in (data.get('lying_allowed_zones') or {}).items()}
         # 사진 금지 방 (12/13 설계 결정 4번: 욕실). 응급 중에도 사진은 올리지 않고 실시간 영상만 유지
         self.no_photo = set(data.get('no_photo_rooms') or [])
+        # 독 앞 목표점 (x, y, yaw) 또는 None (독 없는 맵). 12/14 독 대기
+        d = (data.get('dock') or {}).get('front')
+        if d and len(d) != 3:
+            raise ValueError(f'rooms 파일 dock.front 는 [x, y, yaw] 세 값이어야 함: {d}')
+        self.dock_front = None if not d else (float(d[0]), float(d[1]), float(d[2]))
 
     @classmethod
     def load(cls, path):

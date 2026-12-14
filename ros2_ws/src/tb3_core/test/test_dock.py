@@ -455,3 +455,38 @@ def test_front_min_sector_boundary_and_invalid_values():
     no_front[0] = 0.20        # 뒤쪽(-180°) 유효값은 정면이 아님
     assert front_min(no_front, -math.pi, inc, 20.0) is None
     assert front_min([], -math.pi, inc, 20.0) is None
+
+
+def test_sector_min_left_right():
+    """sector_min: 0° 정면, + 왼쪽. 0~2π 스캔(시뮬)에서 오른쪽(-) 섹터도 찾는다."""
+    from tb3_core.dock import sector_min
+    n = 360
+    inc = 2 * math.pi / n
+    ranges = [3.0] * n
+    ranges[60] = 0.30                       # 왼쪽 60°
+    ranges[300] = 0.25                      # 오른쪽 60° (= 300°)
+    ranges[301] = float('inf')
+    assert sector_min(ranges, 0.0, inc, 45.0, 100.0) == 0.30
+    assert sector_min(ranges, 0.0, inc, -100.0, -45.0) == 0.25
+    assert sector_min([float('nan')] * n, 0.0, inc, 45.0, 100.0) is None
+
+
+def test_steer_helpers():
+    """조향 순수 함수: 왼쪽에 치우치면 오른쪽(-)으로 돈다, 상한, yaw 맞춤 최소 속도."""
+    from tb3_core.dock import align_w, lateral_offset, sector_min, steer_w
+    # 독 방향 -y(-π/2): 진행 방향 기준 왼쪽은 +x
+    assert lateral_offset(-0.30, -0.6, -0.40, -0.45, -math.pi / 2) > 0
+    assert abs(lateral_offset(-0.40, -0.9, -0.40, -0.45, -math.pi / 2)) < 1e-9
+    assert steer_w(0.05, 0.0, 3.0, 0.4, 1.5, 0.3) < 0          # 왼쪽 치우침 → 오른쪽으로
+    assert steer_w(-0.05, 0.0, 3.0, 0.4, 1.5, 0.3) > 0
+    assert steer_w(0.0, 0.1, 3.0, 0.4, 1.5, 0.3) > 0           # 방향만 틀어짐 → 되돌림
+    assert abs(steer_w(5.0, 0.0, 3.0, 0.4, 1.5, 0.3)) <= 0.3 + 1e-9
+    assert align_w(0.02, 1.5, 0.4, 0.15) == 0.15                # 작은 오차도 최소 속도
+    assert align_w(-2.0, 1.5, 0.4, 0.15) == -0.4
+    assert align_w(0.0, 1.5, 0.4, 0.15) == 0.0
+    # 최소 측정 거리 미만은 버림
+    n = 360
+    r = [3.0] * n
+    r[60] = 0.05
+    r[61] = 0.30
+    assert sector_min(r, 0.0, 2 * math.pi / n, 45.0, 100.0, min_range=0.12) == 0.30

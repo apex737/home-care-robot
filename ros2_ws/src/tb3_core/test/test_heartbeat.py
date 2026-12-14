@@ -9,7 +9,7 @@ from tb3_core.heartbeat import CommandTracker, HeartbeatBuilder
 KST = ZoneInfo('Asia/Seoul')
 TS_RE = re.compile(r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+09:00$')
 REQUIRED = ['robot_id', 'boot_id', 'seq', 'ts', 'mode', 'event_id', 'map_id', 'pose', 'room',
-            'nav_state', 'battery', 'person', 'modules', 'command_result']
+            'nav_state', 'battery', 'person', 'modules', 'command_result', 'docked']   # docked: interface G절 새 필드 (12/14)
 
 
 def build(hb, **kw):
@@ -107,3 +107,10 @@ def test_unsupported_and_handler_error():
     c.on_response({'command_id': 'b', 'command': 'boom', 'expires_at': future()})
     r = c.result_to_report()
     assert r['command_id'] == 'b' and r['status'] == 'failed' and r['error'].startswith('handler_error')
+
+
+def test_docked_field():
+    """interface G절: docked 는 항상 bool (기본 false)."""
+    hb = HeartbeatBuilder('tb3-01', 'home-01')
+    assert build(hb)['docked'] is False
+    assert hb.build(mode='idle', pose=(0.0, 0.0, 0.0), room='living', nav_state='idle', docked=True)['docked'] is True

@@ -29,6 +29,7 @@ A_FIGURE = ('lying_side', -0.60, 0.60, 0.0)          # 거실 구석 바닥
 A_COORD = (-0.50, 0.50)                              # mmWave 좌표 (사람에서 약 0.14m 어긋남)
 VIDEO_HOLD_SEC = 8.0                                 # 사진이 끝난 뒤 실시간 영상을 보여 주는 시간
 RESULT = {}
+HOME = ['patrol']                                    # 평소 mode: 순찰 운영 patrol, 독 대기 운영(DEMO_IDLE=dock) idle
 LAST_END = [0.0]                                     # 마지막 해제 시각 (같은 자리 무시 60초, sim_overrides.yaml)
 INTERACTIVE = sys.stdin.isatty()
 
@@ -94,11 +95,41 @@ def emergency_part(tag, n0, timeout, stream_at):
     caption('담당자가 관제 화면에서 응급 해제 → end_emergency')
     end_emergency(tag)
     LAST_END[0] = time.monotonic()
-    back = wait(lambda: hb() and hb()['mode'] == 'patrol' and hb()['event_id'] is None, 20)
+    back = wait(lambda: hb() and hb()['mode'] == HOME[0] and hb()['event_id'] is None, 20)
     seq = [x['type'] for x in ev_of(eid)]
     caption(f'순찰 복귀 {"OK" if back else "NG"}. 이벤트: {" → ".join(seq)}')
     return bool(found and found[0]['type'] == 'person_found' and done and back and 'emergency_ended' in seq
                 and not early and where == stream_at and alive)
+
+
+def dock_scene():
+    """독 대기 운영 (DEMO_IDLE=dock): 독에 정차(docked) → 낙상 좌표 → 후진 이탈·출동 → 해제 → 다시 독에 정차."""
+    caption('독 대기: 로봇은 평소 거실 벽 독 안에서 렌즈가 벽을 본 채 기다린다')
+    t0 = time.monotonic()
+    d1 = wait(lambda: hb() and hb()['docked'], 180, step=1.0)
+    h = hb()
+    caption(f'독 정차 {"OK" if d1 else "NG"} ({time.monotonic() - t0:.0f}초): mode={h["mode"]} docked={h["docked"]} '
+            f'pose={h["pose"]} room={h["room"]}')
+    if not d1:
+        RESULT['dock'] = False
+        return
+    left = 65 - (time.monotonic() - LAST_END[0])     # 같은 자리 해제 뒤 무시 60초 (sim_overrides) 가 지나야 다시 찾음
+    if left > 0:
+        say(f'같은 자리 무시 시간이 남아 {left:.0f}초 대기')
+        time.sleep(left)
+    spawn(*A_FIGURE)
+    n0 = len(events())
+    post('/mock/command', {'command': 'simulate_mmwave', 'parameters': {'x': A_COORD[0], 'y': A_COORD[1]},
+                           'ttl': 30})
+    left = wait(lambda: hb() and not hb()['docked'] and hb()['mode'] == 'emergency', 15, step=0.5)
+    caption(f'좌표 수신 → 독에서 후진 이탈 {"OK" if left else "NG"} → 출동')
+    ok = emergency_part('dock', n0, 15, 'arrived')
+    delete()
+    t1 = time.monotonic()
+    d2 = wait(lambda: hb() and hb()['docked'] and hb()['mode'] == 'idle', 180, step=1.0)
+    caption(f'해제 뒤 독 복귀 {"OK" if d2 else "NG"} ({time.monotonic() - t1:.0f}초)')
+    RESULT['dock'] = bool(d1 and left and ok and d2)
+    time.sleep(3)
 
 
 def demo1():
@@ -173,7 +204,7 @@ def door():
     if st:
         end_emergency('door')
         LAST_END[0] = time.monotonic()
-        wait(lambda: hb() and hb()['mode'] == 'patrol' and hb()['event_id'] is None, 20)
+        wait(lambda: hb() and hb()['mode'] == HOME[0] and hb()['event_id'] is None, 20)
     delete()
     time.sleep(3)
 
@@ -226,7 +257,7 @@ def check_scene(tag):
         ok = r.get('type') == 'person_not_found' and (r.get('detail') or {}).get('checked_rooms') == ['living', 'bedroom']
     end_emergency(tag)
     LAST_END[0] = time.monotonic()
-    back = wait(lambda: hb() and hb()['mode'] == 'patrol' and hb()['event_id'] is None, 20)
+    back = wait(lambda: hb() and hb()['mode'] == HOME[0] and hb()['event_id'] is None, 20)
     seq = [x['type'] for x in ev_of(eid)]
     caption(f'이벤트: {" → ".join(seq)}')
     # interface H절: 바닥 발견 때만 송출. 침대·빈집은 영상 없음
@@ -246,25 +277,27 @@ def main():
     s5.OUT.clear()
     def ready():
         try:
-            return hb() and hb()['mode'] == 'patrol'
+            h = hb()                     # 순찰 운영은 patrol 이 될 때, 독 운영은 docked 가 될 때 (NAV2 준비 전엔 둘 다 idle)
+            return h and (h['mode'] == 'patrol' or h.get('docked'))
         except OSError:                  # Mock 서버가 아직 안 뜸 (demo.sh up 진행 중)
             return False
     if not ready():
-        say('로봇 순찰 시작을 기다리는 중... (demo.sh up 이 끝나야 함, 최대 3분)')
-    ok = wait(ready, 180, step=1.0)
+        say('로봇 순찰 시작(독 운영이면 독 정차)을 기다리는 중... (demo.sh up 이 끝나야 함, 최대 4분)')
+    ok = wait(ready, 240, step=1.0)
     if not ok:
         say('준비 안 됨: 먼저 bash tools/sim/demo.sh up (다른 터미널에서 돌고 있으면 끝날 때까지 기다림)')
         sys.exit(1)
-    say(f'로봇 순찰 중 {"OK" if ok else "NG (demo.sh up 을 먼저)"}')
+    HOME[0] = 'idle' if hb().get('docked') else 'patrol'
+    say(f'로봇 {"순찰" if HOME[0] == "patrol" else "독 대기 운영"} 중 OK')
     names = {'1': '데모 1 평상시', '2B': '데모 2-B 순찰 중 발견', '2A': '데모 2-A mmWave 좌표', 'door': '검증 문틀',
-             'check': '활동 미감지 바닥', 'check_bed': '활동 미감지 침대', 'check_empty': '활동 미감지 빈집'}
+             'dock': '독 대기 → 출동 → 복귀', 'check': '활동 미감지 바닥', 'check_bed': '활동 미감지 침대', 'check_empty': '활동 미감지 빈집'}
     for i, tag in enumerate(only):
         if i > 0:
             pause(f'다음 장면: {names[tag]}')
         if tag.startswith('check'):
             check_scene(tag)
         else:
-            {'1': demo1, '2B': demo2b, '2A': demo2a, 'door': door}[tag]()
+            {'1': demo1, '2B': demo2b, '2A': demo2a, 'door': door, 'dock': dock_scene}[tag]()
     say(f'=== 결과 {RESULT}')
     with open(os.path.join(s5.S, 'demo_scenario.txt'), 'w', encoding='utf-8') as f:
         f.write('\n'.join(s5.OUT) + '\n')

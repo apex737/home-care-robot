@@ -52,7 +52,10 @@ case "$1" in
     $B start mock python3 -u $HERE/../../mock_server/mock_server.py --quiet 30
     sleep 1
     # sim_overrides: 해제한 자리 무시 60초 (기본 1800초면 같은 자리 재촬영이 30분 동안 안 됨)
-    $B start robot ros2 launch tb3_core robot.launch.py extra_params:=$HERE/sim_overrides.yaml
+    # DEMO_IDLE=dock: 평소 독 대기 운영 (sim_overrides_dock.yaml 이 idle_behavior 를 덮어씀)
+    OV=$HERE/sim_overrides.yaml
+    [ "${DEMO_IDLE:-patrol}" = dock ] && OV=$HERE/sim_overrides_dock.yaml
+    $B start robot ros2 launch tb3_core robot.launch.py extra_params:=$OV
     echo "준비 완료: Gazebo · RViz · 판정 화면(rqt_image_view) · MediaMTX. 로봇이 거실↔침실 순찰을 시작합니다."
     ;;
   scenario) python3 -u $HERE/demo_scenario.py ${2:-1,2B,2A} ;;

@@ -51,7 +51,7 @@ class HeartbeatBuilder:
         self.seq = 0
 
     def build(self, mode, pose, room, nav_state, battery=None, person=None, modules=None,
-              event_id=None, command_result=None):
+              event_id=None, command_result=None, docked=False):
         if mode not in MODES:
             raise ValueError(f'mode={mode}')
         if nav_state not in NAV_STATES:
@@ -76,6 +76,8 @@ class HeartbeatBuilder:
             'person': person or person_unavailable(),
             'modules': mods,
             'command_result': command_result,
+            # interface G절 (12/14 새 필드): 독에 정차함. 서버가 이 값을 보고 Dobot 적재를 지시
+            'docked': bool(docked),
         }
 
 

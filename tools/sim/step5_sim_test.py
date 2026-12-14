@@ -113,7 +113,7 @@ def end_emergency(tag):
     c = post('/mock/command', {'command': 'end_emergency', 'event_id': 'current', 'ttl': 30})
     st = wait(lambda: (cmd_state(c['command_id']) or {}).get('state') in ('completed', 'failed') and
               cmd_state(c['command_id']), 10)
-    ok = wait(lambda: hb()['mode'] == 'patrol', 10)
+    ok = wait(lambda: hb()['mode'] in ('patrol', 'idle'), 10)
     say(f'{tag} end_emergency → {st and st["state"]} {st and st["error"]}, mode={hb()["mode"]} '
         f'event_id={hb()["event_id"]} {"OK" if ok else "NG"}')
 

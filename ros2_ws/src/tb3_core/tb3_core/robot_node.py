@@ -21,6 +21,9 @@ Step 6·7 의 접근 정차·captures·end_emergency 보강도 이 노드에 붙
               360° 탐색 → 반경 1m 접근점 2곳 → person_not_found. 확인 뒤 사진(PhotoSession) → capture_done.
               바닥 발견(경로 A 는 좌표 도착)~종료 동안 카메라 영상을 MediaMTX 로 송출 (streamer.py, interface H절), 사진은 captures.py 가 올림
     emergency ──(명령 end_emergency)──▶ patrol (그 자리는 ignore_after_end_sec 동안 다시 신고 안 함)
+    독 대기 (idle_behavior=dock, 12/14 컨셉): 순찰 대신 mode=idle 로 독에 들어가 대기 (heartbeat docked=true).
+      독 앞 목표점(NAV2) → 제자리 yaw 맞춤 → 저속 직진(tb3_core.dock) → docked. 출동 명령이 오면 후진 이탈 뒤 응급 흐름,
+      end_emergency 뒤에는 다시 독으로. 독 진입 실패는 후진해 나와 dock_retry_sec 뒤 다시
     응급 중 end_emergency 외 명령 → failed(busy_emergency)
 판단은 tb3_core.policy.decide() 가 하고, 이 노드는 고른 스킬을 실행만 한다.
 """
@@ -29,7 +32,7 @@ import math
 import os
 import time
 import uuid
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -45,6 +48,7 @@ from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Bool, Header, String
 
 from tb3_core.captures import CaptureUploader
+from tb3_core.dock import DockConfig, DockController, align_w, front_min, lateral_offset, sector_min, steer_w, wrap
 from tb3_core.emergency import EmergencyConfig, EmergencyFlow, PhotoConfig, PhotoSession
 from tb3_core.events import EventIdGen, EventSender, Incident
 from tb3_core.outbox import Outbox
@@ -63,6 +67,11 @@ from tb3_nav.go_to import FAILED as NAV_FAILED
 from tb3_nav.rooms import RoomMap
 
 CAMERA_TYPES = {'camera_info': CameraInfo, 'compressed': CompressedImage, 'raw': Image}
+
+
+def _dock_param(name):
+    """DockConfig 필드 → ROS 파라미터 이름 (dock_ 접두어, dock_timeout 은 그대로)."""
+    return name if name.startswith('dock_') else 'dock_' + name
 
 
 class RobotNode(Node):
@@ -84,6 +93,24 @@ class RobotNode(Node):
         p('retry_wait_sec', 3.0)
         p('go_to_timeout', 90.0)
         p('autostart_patrol', True)
+        p('idle_behavior', 'patrol')       # patrol: 평소 순찰 / dock: 평소 독에서 대기 (12/14 컨셉, rooms 파일의 dock.front 필요)
+        for f in fields(DockConfig):       # dock_<이름>: 독 진입·이탈 판단값 (tb3_core/dock.py DockConfig 기본값)
+            p(_dock_param(f.name), getattr(DockConfig, f.name))
+        p('dock_align_tol', 0.05)          # 독 앞에서 진입 전 yaw 맞춤 허용 오차 (rad). NAV2 도착 yaw 오차 0.25 는 너무 큼
+        p('dock_align_gain', 1.5)          # yaw 맞춤 회전 속도 = gain × 오차 (rad/s per rad)
+        p('dock_align_max_w', 0.4)         # yaw 맞춤 최대 회전 속도 (rad/s)
+        p('dock_align_min_w', 0.15)        # 이보다 느리면 바퀴 마찰로 안 돎
+        p('dock_align_timeout', 10.0)      # yaw 맞춤 상한 (s). 넘었을 때 오차가 dock_align_max_err 안이면 진입 (V자 가이드에 맡김)
+        p('dock_align_max_err', 0.3)       #   … 넘거나 위치를 모르면 진입하지 않고 실패 (재시도 대기)
+        p('dock_retry_sec', 30.0)          # 독 가기·진입 실패 뒤 다시 시도까지 (s)
+        p('dock_left_margin', 0.10)        # docked 인데 정면 거리가 정차 기준 + 여유 + 이 값보다 2초 이어 멀면 독에서 밀려난 것으로 봄
+        p('dock_heading_gain', 1.5)        # 진입·이탈 직진 중 방향 유지 (rad/s per rad).
+        p('dock_heading_max_w', 0.3)       #   시뮬 로봇은 회전 명령 0 이어도 돌아 V자 가이드 끝에 걸렸음 (12/14)
+        p('dock_line_gain', 3.0)           # 진입: 독 중심선 따라가기 (맵 좌표). 옆 오차 1m 당 목표 방향을 atan(3) 만큼 꺾음
+        p('dock_line_max_turn', 0.4)       #   꺾는 상한 (rad). NAV2 도착 오차(xy 0.15)를 V자 가이드 입구 안으로 넣는 정도
+        p('dock_side_deg', [45.0, 100.0])  # 좌우 거리를 잴 라이다 방향 범위 (정면 0°, 왼쪽 +, 오른쪽은 부호 반대)
+        p('dock_center_zone', 0.40)        # 좌우 라이다 거리가 둘 다 이 안이면 가이드·홈 안 → 그때부터 라이다로 가운데 맞춤(유지)
+                                           #   (AMCL 이 시뮬에서 5~10cm 어긋나 입구 여유 5.7cm 를 넘음, 12/14)
         p('battery_topic', '/battery_state')
         p('battery_empty_v', 11.0)            # percentage 가 없을 때 전압 환산: 3S LiPo 11.1V 기준
         p('battery_full_v', 12.6)
@@ -291,6 +318,9 @@ class RobotNode(Node):
         self._obst_sent = None           # 마지막으로 보낸 장애물 중심 (None = 빈 점구름 보냄)
         self.robot_moving = None
         self._odom_twist = (0.0, 0.0)
+        self._odom_xy = (0.0, 0.0)
+        self._odom_yaw = 0.0
+        self._dock_yaw = 0.0              # 독 진입·이탈 중 유지할 오도메트리 방향
         self.create_subscription(Odometry, g('odom_topic'), self._on_odom, 10)
         self.cmd_pub = self.create_publisher(Twist, g('cmd_vel_topic'), 10)
         self._zero_until = 0.0
@@ -315,6 +345,32 @@ class RobotNode(Node):
         self.create_timer(g('heartbeat_period'), self._send_heartbeat,
                           clock=Clock(clock_type=ClockType.STEADY_TIME))
         self._autostart = g('autostart_patrol')
+        self.idle_behavior = g('idle_behavior')
+        if self.idle_behavior not in ('patrol', 'dock'):
+            self.get_logger().error(f'idle_behavior={self.idle_behavior} 를 모름 (patrol/dock) → 순찰로')
+            self.idle_behavior = 'patrol'
+        if self.idle_behavior == 'dock' and self.rooms.dock_front is None:
+            self.get_logger().error('idle_behavior=dock 인데 rooms 파일에 dock.front 가 없음 → 순찰로')
+            self.idle_behavior = 'patrol'
+        self.dock = DockController(DockConfig(**{f.name: type(getattr(DockConfig, f.name))(g(_dock_param(f.name)))
+                                                 for f in fields(DockConfig)}))
+        self.dock_align_tol, self.dock_align_max_w = g('dock_align_tol'), g('dock_align_max_w')
+        self.dock_align_gain, self.dock_align_min_w = g('dock_align_gain'), g('dock_align_min_w')
+        self.dock_align_max_err = g('dock_align_max_err')
+        self.dock_side_deg = [float(a) for a in g('dock_side_deg')]
+        self.dock_left_margin = g('dock_left_margin')
+        self._dock_center = False          # 진입 중 가이드·홈 안에 들어와 라이다 가운데 맞춤으로 바꿨나
+        self._undock_retry = False         # 이탈 끼임 뒤 한 번 더 후진했나
+        self._dock_far_since = None
+        self.dock_align_timeout, self.dock_retry_sec = g('dock_align_timeout'), g('dock_retry_sec')
+        self.dock_heading_gain, self.dock_heading_max_w = g('dock_heading_gain'), g('dock_heading_max_w')
+        self.dock_line_gain, self.dock_line_max_turn = g('dock_line_gain'), g('dock_line_max_turn')
+        self.dock_center_zone = g('dock_center_zone')
+        # 독 단계: None / to_front(NAV2) / align(yaw 맞춤) / entering / docked / leaving / failed(재시도 대기)
+        self.dock_phase = None
+        self._dock_t0 = 0.0
+        self._dock_retry_at = 0.0
+        self._dock_after_leave = None
         # 응급 중 재시작이었나 (12/13 결정 10번): 저장된 응급이 있으면 NAV2 가 준비된 뒤 이어 간다
         self.incident_store = IncidentStore(self.outbox, max_resume_sec=g('incident_max_resume_sec'))
         self._resume_plan = self.incident_store.load()
@@ -347,6 +403,9 @@ class RobotNode(Node):
         # 차동 구동이라 옆(linear.y)으로는 못 움직인다. Gazebo 오도메트리는 y 에 미끄럼 값이 남아 제외
         self.robot_moving = abs(t.linear.x) > self.still_lin or abs(t.angular.z) > self.still_ang
         self._odom_twist = (t.linear.x, t.angular.z)
+        self._odom_xy = (msg.pose.pose.position.x, msg.pose.pose.position.y)
+        q = msg.pose.pose.orientation
+        self._odom_yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
     def _note_view(self, f):
         """관찰을 시작한 방향(사람 → 로봇)을 기록. 다시 보기 후보에서 이미 본 방향을 빼는 데 씀."""
@@ -507,6 +566,9 @@ class RobotNode(Node):
                     self.stuck_count = self.stuck_max - 1      # 한 번 더 끼면 바로 error
                     self.patrol.stats['consecutive_failures'] = 0
                     self._start_recovery(resume=self._resume_patrol_after_error)
+            elif self.idle_behavior == 'dock':
+                self.mode, self.error_reason = 'idle', None
+                self._go_dock(now)
             else:
                 self.mode, self.error_reason = 'patrol', None
                 self.patrol.resume()
@@ -519,9 +581,12 @@ class RobotNode(Node):
         if self._recovery is not None:
             self._poll_commands()
             return
-        if now < self._zero_until and self.nav.state != 'moving':
+        docking = self._dock_tick(now)                       # 독 진입·이탈로 직접 몰고 있으면 순찰·응급 흐름은 쉰다
+        if not docking and now < self._zero_until and self.nav.state != 'moving':
             self.cmd_pub.publish(Twist())
-        if self.mode == 'patrol':
+        if docking:
+            pass
+        elif self.mode == 'patrol':
             if self.sub == 'patrolling':
                 self.patrol.tick()
             if self.path_b:
@@ -607,8 +672,180 @@ class RobotNode(Node):
         return self.patrol.resume
 
     def _resume_patrol_after_error(self):
+        if self.idle_behavior == 'dock':                     # 독 대기 운영이면 순찰 대신 독으로 (다음 tick 의 _go_dock)
+            self.mode, self.error_reason = 'idle', None
+            return
         self.mode, self.error_reason = 'patrol', None
         self.patrol.resume()
+
+    # ------------------------------------------------------------------ 독 대기 (12/14 컨셉)
+    @property
+    def docked(self):
+        return self.dock_phase == 'docked'
+
+    def _go_dock(self, now):
+        """mode=idle(독 대기 운영)일 때 매 tick: 독에 없으면 독 앞 목표점으로 출발."""
+        if self.dock_phase not in (None, 'failed') or (self.dock_phase == 'failed' and now < self._dock_retry_at):
+            return
+        x, y, yaw = self.rooms.dock_front
+        pose = self.nav.pose()
+        if pose is not None:
+            # 독 안에서 켜짐(평소 대기 자리)·재시작·이탈 실패: 맵에선 입구가 벽이라 NAV2 로 못 나감 → 정차로 보거나 후진부터
+            # (12/14 시뮬: 출동 이탈이 끼임으로 실패한 뒤 NAV2 가 독 앞으로 못 가 계속 실패했음)
+            along = (pose[0] - x) * math.cos(yaw) + (pose[1] - y) * math.sin(yaw)
+            if along >= self.dock.cfg.min_forward:
+                f = self._front()
+                if f is not None and f <= self.dock.cfg.stop_dist + self.dock.cfg.stall_ok_margin:
+                    self.dock_phase = 'docked'
+                    self.get_logger().warning(f'[독] 시작 위치가 독 안 (정면 {f:.3f}m) → docked')
+                else:
+                    self.get_logger().warning(f'[독] 시작 위치가 독 입구 쪽 (앞으로 {along:.2f}m) → 후진 이탈부터')
+                    self._leave_dock(now)
+                return
+        self.get_logger().info(f'[독] 독 앞 ({x:.2f}, {y:.2f}) 으로 이동')
+        self.dock_phase = 'to_front'
+        self.nav.go_to((x, y), yaw=yaw)
+
+    def _dock_fail(self, now, why):
+        self.get_logger().warning(f'[독] 실패: {why} → {self.dock_retry_sec:.0f}초 뒤 다시')
+        self.dock_phase, self._dock_retry_at = 'failed', now + self.dock_retry_sec
+
+    def _front(self):
+        sc = self._scan
+        if sc is None:
+            return None
+        return front_min(sc.ranges, sc.angle_min, sc.angle_increment, self.dock.cfg.front_sector_deg)
+
+    def _sides(self):
+        """(왼쪽, 오른쪽) 라이다 최소 거리 (dock_side_deg 범위). 스캔 없으면 (None, None)."""
+        sc = self._scan
+        if sc is None:
+            return None, None
+        a, b = self.dock_side_deg
+        rm = float(sc.range_min)
+        return (sector_min(sc.ranges, sc.angle_min, sc.angle_increment, a, b, rm),
+                sector_min(sc.ranges, sc.angle_min, sc.angle_increment, -b, -a, rm))
+
+    def _dock_tick(self, now):
+        """독 단계 진행. 이 노드가 cmd_vel 을 직접 내는 단계(align·entering·leaving)면 True."""
+        ph = self.dock_phase
+        if ph == 'docked':
+            # 정차 뒤 사람이 밀거나 들어 옮기면 docked=true 가 남아 빈 자리에 약을 적재할 수 있다 → 정면 거리로 감시
+            f = self._front()
+            if f is not None and f > self.dock.cfg.stop_dist + self.dock.cfg.stall_ok_margin + self.dock_left_margin:
+                self._dock_far_since = self._dock_far_since or now
+                if now - self._dock_far_since >= 2.0:
+                    self.get_logger().warning(f'[독] 정차 중 정면 {f:.2f}m → 독에서 벗어남 (docked 해제, 다시 들어감)')
+                    self.dock_phase, self._dock_far_since = None, None
+            else:
+                self._dock_far_since = None
+            return False
+        if ph == 'to_front':
+            if self.nav.state == 'arrived':
+                self.dock_phase, self._dock_t0 = 'align', now
+            elif self.nav.state in ('failed', 'idle'):
+                self._dock_fail(now, f'독 앞까지 못 감 (nav={self.nav.state})')
+            return False
+        if ph == 'align':
+            pose = self.nav.pose()
+            err = None if pose is None else wrap(self.rooms.dock_front[2] - pose[2])
+            t = Twist()
+            timed_out = now - self._dock_t0 >= self.dock_align_timeout
+            if not timed_out and (err is None or abs(err) > self.dock_align_tol):
+                if err is not None:                          # 위치를 잠깐 모르면 멈춰서 기다린다
+                    t.angular.z = align_w(err, self.dock_align_gain, self.dock_align_max_w, self.dock_align_min_w)
+                self.cmd_pub.publish(t)
+                return True
+            self.cmd_pub.publish(t)
+            if err is None or abs(err) > self.dock_align_max_err:
+                self._dock_fail(now, f'yaw 맞춤 못 함 (오차 {err})')
+                return True
+            self.get_logger().info(f'[독] yaw 맞춤 끝 (오차 {err:+.3f}rad) → 저속 진입')
+            self.dock.start_dock(now)
+            # 진입 중 방향 기준은 오도메트리 (AMCL 은 튈 수 있음): 지금 오도메트리 방향 + 남은 맵 yaw 오차
+            self.dock_phase, self._dock_yaw, self._dock_center = 'entering', wrap(self._odom_yaw + err), False
+            return True
+        if ph in ('entering', 'leaving'):
+            v, w = self.dock.step(now, self._front(), self._odom_twist[0], self._odom_xy)
+            t = Twist()
+            t.linear.x, t.angular.z = float(v), float(w)
+            if v != 0.0:                     # DockController 는 회전을 내지 않는다(정렬은 V자 가이드). 조향은 노드 몫
+                t.angular.z = self._dock_steer(v)
+            self.cmd_pub.publish(t)
+            if not self.dock.done:
+                return True
+            if ph == 'entering':
+                if self.dock.state == 'docked':
+                    self.dock_phase = 'docked'
+                    f = self._front()
+                    self.get_logger().warning(f'[독] 정차 (docked, 재시도 {self.dock.retries}회, '
+                                              f'정면 {"없음" if f is None else f"{f:.3f}m"})')
+                else:
+                    # 홈 안에서 멈췄을 수 있으니 후진해 나온 뒤 재시도 대기
+                    self.get_logger().warning(f'[독] 진입 실패 ({self.dock.reason}) → 후진 이탈')
+                    self._leave_dock(now, after=lambda why=self.dock.reason: self._dock_fail(time.monotonic(),
+                                                                                              f'진입 {why}'))
+                return True
+            ok = self.dock.state == 'undocked'
+            if not ok and not self._undock_retry:
+                self._undock_retry = True                    # 한 번 더 후진 (독 안에 남으면 NAV2 가 출발을 못 함)
+                self.get_logger().warning(f'[독] 이탈 실패 ({self.dock.reason}) → 한 번 더 후진')
+                self.dock.start_undock(now)
+                return True
+            self._undock_retry = False
+            after, self._dock_after_leave = self._dock_after_leave, None
+            if ok:
+                self.get_logger().info('[독] 이탈 끝')
+            else:
+                self.get_logger().warning(f'[독] 이탈 2번 실패 ({self.dock.reason}) → 그대로 진행 (NAV2 가 막히면 그쪽 실패로 보고됨)')
+            self.dock_phase = None
+            if after is not None:
+                after()
+            elif not ok:                                     # 독 대기 운영이면 재시도 간격을 두고 다시 (바로 반복하지 않게)
+                self._dock_fail(now, f'이탈 {self.dock.reason}')
+            return False
+        return False
+
+    def _dock_steer(self, v):
+        """직진 중 회전 명령. 진입(전진)은 맵 좌표로 독 중심선을 따라가고(NAV2 도착 옆 오차를 입구 안으로),
+        이탈(후진)·위치 모름은 오도메트리 방향만 유지한다. 마지막 몇 cm 정렬은 V자 가이드 몫."""
+        lat = 0.0
+        if v > 0:
+            dl, dr = self._sides()
+            if dl is not None and dr is not None and max(dl, dr) < self.dock_center_zone:
+                self._dock_center = True                     # 한 번 들어오면 유지 (경계에서 맵↔라이다 오가며 튀지 않게)
+            if self._dock_center:
+                if dl is not None and dr is not None:
+                    lat = (dr - dl) / 2.0                    # 가이드·홈 안: 실제 벽 기준 (왼쪽이 가까우면 + = 왼쪽에 치우침)
+            else:
+                pose = self.nav.pose()
+                if pose is not None:
+                    lat = lateral_offset(pose[0], pose[1], *self.rooms.dock_front)
+        return steer_w(lat, self._dock_yaw - self._odom_yaw, self.dock_line_gain, self.dock_line_max_turn,
+                       self.dock_heading_gain, self.dock_heading_max_w)
+
+    def _leave_dock(self, now, after=None):
+        """독 안(진입 중 포함)에서 후진 이탈. 끝나면 after()."""
+        self.dock.start_undock(now)
+        self.dock_phase, self._dock_after_leave = 'leaving', after
+        self._dock_yaw = self._odom_yaw                      # 후진은 지금 방향 그대로
+
+    def _leave_dock_for_task(self):
+        """출동 명령: 독으로 가던 중이면 그만두고, 독 안이면 후진 이탈부터 (그동안 응급 흐름은 쉼)."""
+        ph = self.dock_phase
+        if ph == 'to_front':
+            self.nav.cancel()
+            self.dock_phase = None
+        elif ph == 'align':
+            self.cmd_pub.publish(Twist())
+            self.dock_phase = None
+        elif ph in ('entering', 'docked'):
+            self.get_logger().info(f'[독] 출동 → 후진 이탈 ({ph})')
+            self._leave_dock(time.monotonic())
+        elif ph == 'leaving':
+            self._dock_after_leave = None                    # 진입 실패로 나오던 중 → 재시도 대기 대신 출동
+        elif ph == 'failed':
+            self.dock_phase = None
 
     def _start_recovery(self, resume):
         """이동 취소 → 뒤가 비었으면 후진, 아니면 제자리 회전 (recover_sec) → resume()."""
@@ -840,6 +1077,7 @@ class RobotNode(Node):
     def _start_emergency(self, source, severity, target, evidence, why, rooms_plan=None):
         t0 = time.monotonic()
         self.patrol.stop()
+        self._leave_dock_for_task()
         self.finding, self.sub = None, 'patrolling'
         self.event_id = self.ids.new()
         self.incident = Incident(self.event_id, source, self.robot_id, self.map_id, tz=self.tz_name)
@@ -1181,18 +1419,22 @@ class RobotNode(Node):
             self.destroy_subscription(self._stream_sub)
             self._stream_sub = None
         start = self.incident
+        home = 'idle' if self.idle_behavior == 'dock' else 'patrol'
         body = start.event('emergency_ended', severity=self.severity,   # 그 사고의 마지막 severity (합의 메모 A9)
-                           abnormal_type=self._abnormal(start.source), mode='patrol', pose=pose,
+                           abnormal_type=self._abnormal(start.source), mode=home, pose=pose,
                            room=self.rooms.room_of(pose[0], pose[1]) if pose else None)
         self.events.enqueue(body)
         self.incident_store.clear()
-        self.get_logger().warning(f'*** 응급 종료 {self.event_id} → 순찰 재개')
+        self.get_logger().warning(f'*** 응급 종료 {self.event_id} → {"독으로 복귀" if home == "idle" else "순찰 재개"}')
         # 같은 사람(마네킹)을 바로 다시 신고하지 않게 목표 좌표 둘레를 한동안 무시
         self._ignore(self._last_target, self.ignore_after_end_sec, kind='ended')
         self.nav.cancel()
-        self.mode, self.event_id, self.incident = 'patrol', None, None
+        self.mode, self.event_id, self.incident = home, None, None
         self.sub = 'patrolling'
-        self.patrol.resume()
+        if self.dock_phase == 'leaving':                     # 이탈 중에 끝남 → 이탈은 마저 하고 다시 독으로
+            self._dock_after_leave = None
+        if home == 'patrol':
+            self.patrol.resume()
         return COMPLETED, None
 
     def _modules(self):
@@ -1219,7 +1461,7 @@ class RobotNode(Node):
         body = self.hb.build(
             mode=self.mode, pose=pose, room=self.rooms.room_of(pose[0], pose[1]) if pose else None,
             nav_state=self.nav.state, battery=self.battery, person=self._person(), modules=self._modules(),
-            event_id=self.event_id, command_result=self.cmds.result_to_report())
+            event_id=self.event_id, command_result=self.cmds.result_to_report(), docked=self.docked)
         self.sender.submit(body)
         if body['seq'] % 30 == 0:
             s, ps = self.sender.stats, self.patrol.stats

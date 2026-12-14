@@ -61,6 +61,57 @@ def front_min(
     return min(vals) if vals else None
 
 
+def sector_min(
+    ranges: Iterable[float],
+    angle_min: float,
+    angle_increment: float,
+    from_deg: float,
+    to_deg: float,
+    min_range: float = 0.0,
+) -> float | None:
+    """라이다 스캔에서 [from_deg, to_deg] 방향(0° = 정면, + = 왼쪽) 유효 최소 거리. 없으면 None.
+    독 입구에서 좌우 가이드·홈 벽까지 거리를 재 가운데로 가는 데 쓴다 (맵 위치 오차 5~10cm 가 입구 여유보다 큼).
+    min_range: 라이다 최소 측정 거리 미만 값(몸체 반사·근접 잡음)은 버린다."""
+    lo, hi = math.radians(from_deg), math.radians(to_deg)
+    vals = []
+    for i, r in enumerate(ranges):
+        if r is None or not math.isfinite(r) or r <= 0.0 or r < min_range:
+            continue
+        a = angle_min + i * angle_increment
+        a = math.atan2(math.sin(a), math.cos(a))
+        if lo <= a <= hi:
+            vals.append(r)
+    return min(vals) if vals else None
+
+
+def wrap(a: float) -> float:
+    """각도를 [-π, π] 로."""
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+def clamp(x: float, lim: float) -> float:
+    return max(-lim, min(lim, x))
+
+
+def align_w(err: float, gain: float, max_w: float, min_w: float) -> float:
+    """제자리 yaw 맞춤 회전 속도. 너무 느리면 바퀴 마찰로 안 돌아 min_w 이상으로."""
+    w = clamp(gain * err, max_w)
+    return math.copysign(max(abs(w), min_w), w) if err != 0.0 else 0.0
+
+
+def lateral_offset(px: float, py: float, fx: float, fy: float, fyaw: float) -> float:
+    """독 중심선(독 앞 목표점 (fx, fy) 에서 fyaw 방향)에서 옆으로 벗어난 거리. 진행 방향 기준 왼쪽이 +."""
+    return -(px - fx) * math.sin(fyaw) + (py - fy) * math.cos(fyaw)
+
+
+def steer_w(lat: float, heading_err: float, line_gain: float, max_turn: float,
+            heading_gain: float, max_w: float) -> float:
+    """진입 직진 중 회전 속도. 옆 오차 lat(왼쪽 +)만큼 오른쪽으로 꺾은 방향을 목표로 삼는다.
+    heading_err: (독 방향 - 지금 방향), 같은 좌표계(오도메트리) 기준. 이탈(후진)은 lat=0 으로 방향만 유지."""
+    turn = clamp(math.atan(line_gain * lat), max_turn)
+    return clamp(heading_gain * wrap(heading_err - turn), max_w)
+
+
 class DockController:
     """독 진입(dock)·이탈(undock) 저속 직선 주행 상태기계.
 
