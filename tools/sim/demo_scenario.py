@@ -50,22 +50,33 @@ def stream_alive(sid):
         return None
 
 
+def stream_events(eid):
+    """interface H절: stream_id 를 실은 이벤트들 (송출을 시작한 이벤트). emergency_started 에는 없어야 한다."""
+    return [x for x in ev_of(eid) if (x.get('detail') or {}).get('stream_id')]
+
+
 def ev_of(eid):
     return [e for e in events() if e.get('event_id') == eid]
 
 
-def emergency_part(tag, n0, timeout):
-    """emergency_started 를 기다렸다가 사람 확인·사진·영상·해제·순찰 복귀까지. 통과 여부를 돌려준다."""
+def emergency_part(tag, n0, timeout, stream_at):
+    """emergency_started 를 기다렸다가 사람 확인·사진·영상·해제·순찰 복귀까지. 통과 여부를 돌려준다.
+    stream_at: 영상 송출을 시작해야 하는 이벤트 type (interface H절: 2B=person_found, 2A=arrived)"""
     st = wait(lambda: [e for e in events()[n0:] if e['type'] == 'emergency_started'], timeout, step=0.5)
     if not st:
         say(f'{tag} emergency_started 없음 NG')
         return False
     e = st[0]
-    eid, sid = e['event_id'], (e.get('detail') or {}).get('stream_id')
-    caption(f'응급 시작 {eid}: source={e["source"]}, severity={e["severity"]} → 관제 화면 알림')
-    alive = wait(lambda: stream_alive(sid), 15) if sid else None
-    caption(f'실시간 영상 {"송출 중 → 윈도우 브라우저에서 http://localhost:8889/" + sid if alive else "없음"}')
+    eid = e['event_id']
+    early = bool((e.get('detail') or {}).get('stream_id'))
+    caption(f'응급 시작 {eid}: source={e["source"]}, severity={e["severity"]} → 관제 화면 알림'
+            f'{" (NG: 출동 때 stream_id)" if early else " (영상은 아직 없음)"}')
     found = wait(lambda: [x for x in ev_of(eid) if x['type'] in ('person_found', 'person_not_found')], 150, step=0.5)
+    sw = wait(lambda: stream_events(eid), 20, step=0.5)
+    sid, where = (sw[0]['detail']['stream_id'], sw[0]['type']) if sw else (None, None)
+    alive = wait(lambda: stream_alive(sid), 15) if sid else None
+    caption(f'실시간 영상: {where} 때 시작(기대 {stream_at}), '
+            f'{"송출 중 → 윈도우 브라우저에서 http://localhost:8889/" + sid if alive else "MediaMTX 경로 없음"}')
     if found:
         f = found[0]
         caption(f'{"사람 확인" if f["type"] == "person_found" else "사람 못 찾음"}: evidence={f.get("evidence")}')
@@ -87,7 +98,7 @@ def emergency_part(tag, n0, timeout):
     seq = [x['type'] for x in ev_of(eid)]
     caption(f'순찰 복귀 {"OK" if back else "NG"}. 이벤트: {" → ".join(seq)}')
     return bool(found and found[0]['type'] == 'person_found' and done and back and 'emergency_ended' in seq
-                and (alive or sid is None))
+                and not early and where == stream_at and alive)
 
 
 def demo1():
@@ -110,7 +121,7 @@ def demo2b():
     n0 = len(events())
     spawn(*B_FIGURE)
     caption('로봇이 누운 사람을 보고 멈춰 10초 관찰 → 움직임이 없으면 응급')
-    RESULT['2B'] = emergency_part('2B', n0, 150)
+    RESULT['2B'] = emergency_part('2B', n0, 150, 'person_found')
     delete()
     time.sleep(3)
 
@@ -122,7 +133,7 @@ def demo2a():
     post('/mock/command', {'command': 'simulate_mmwave', 'parameters': {'x': A_COORD[0], 'y': A_COORD[1]},
                            'ttl': 30})
     caption(f'좌표 ({A_COORD[0]}, {A_COORD[1]}) 수신 → 순찰 멈춤 → 0.7m 접근점으로 이동해 사람 확인')
-    RESULT['2A'] = emergency_part('2A', n0, 15)
+    RESULT['2A'] = emergency_part('2A', n0, 15, 'arrived')
     delete()
     time.sleep(3)
 
@@ -218,7 +229,11 @@ def check_scene(tag):
     back = wait(lambda: hb() and hb()['mode'] == 'patrol' and hb()['event_id'] is None, 20)
     seq = [x['type'] for x in ev_of(eid)]
     caption(f'이벤트: {" → ".join(seq)}')
-    RESULT[tag] = bool(ok and back and seq[-1] == 'emergency_ended' and e['abnormal_type'] == 'unresponsive'
+    # interface H절: 바닥 발견 때만 송출. 침대·빈집은 영상 없음
+    sw = [x['type'] for x in stream_events(eid)]
+    want = ['person_found'] if tag == 'check' else []
+    caption(f'영상 송출 시작 이벤트: {sw or "없음"} (기대 {want or "없음"})')
+    RESULT[tag] = bool(ok and back and sw == want and seq[-1] == 'emergency_ended' and e['abnormal_type'] == 'unresponsive'
                        and e['source'] == 'activity_alarm')
     say(f'{tag} {"OK" if RESULT[tag] else "NG"}')
     if fig:

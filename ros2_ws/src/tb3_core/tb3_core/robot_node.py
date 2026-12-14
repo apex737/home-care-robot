@@ -19,7 +19,7 @@ Step 6·7 의 접근 정차·captures·end_emergency 보강도 이 노드에 붙
     patrol/idle ──(명령 check_resident)──▶ emergency (활동 미감지: 사고를 열고 방을 차례로 둘러봄, 좌표 없는 경로 A)
     emergency 안 (Step 6, tb3_core.emergency): 접근(경로 A) → arrived/nav_failed → 사람 확인(person_found) 또는
               360° 탐색 → 반경 1m 접근점 2곳 → person_not_found. 확인 뒤 사진(PhotoSession) → capture_done.
-              응급 시작~종료 동안 카메라 영상을 MediaMTX 로 송출 (streamer.py), 사진은 captures.py 가 올림
+              바닥 발견(경로 A 는 좌표 도착)~종료 동안 카메라 영상을 MediaMTX 로 송출 (streamer.py, interface H절), 사진은 captures.py 가 올림
     emergency ──(명령 end_emergency)──▶ patrol (그 자리는 ignore_after_end_sec 동안 다시 신고 안 함)
     응급 중 end_emergency 외 명령 → failed(busy_emergency)
 판단은 tb3_core.policy.decide() 가 하고, 이 노드는 고른 스킬을 실행만 한다.
@@ -230,6 +230,7 @@ class RobotNode(Node):
         self._emerg_nav_reported = None
         self._last_target = None
         self._upgrade_log_t = 0.0
+        self._streaming = False           # 이번 응급에서 영상 송출을 시작했나 (interface H절: 바닥 발견·경로 A 도착 때부터)
         # 관찰할 때 로봇이 정말 멈췄는지: 이동 취소 후에도 2초 넘게 조금씩 회전하는 것을 12/12 시험에서 확인
         self.still_lin, self.still_ang = g('still_lin'), g('still_ang')
         self.face_deadband, self.face_gain, self.face_max_w = g('face_deadband'), g('face_gain'), g('face_max_w')
@@ -534,7 +535,7 @@ class RobotNode(Node):
     def _update_lights(self):
         em = self.mode == 'emergency'
         changes = self.lights.update(
-            emergency=em, source=self.incident.source if (em and self.incident) else None,
+            emergency=em, source=self.incident.source if (em and self.incident) else None, sending=em and self._streaming,
             night=is_night(datetime.now(self.tz).hour, *self.night_hours),
             dark=bool((self._fresh_obs() or {}).get('too_dark')))
         for which, on in changes:
@@ -845,12 +846,13 @@ class RobotNode(Node):
         self.mode = 'emergency'
         self.severity = severity
         pose = self.nav.pose()
-        # 영상: 경로 이름 = event_id. ffmpeg 가 없으면 stream_id 를 싣지 않는다 (관제가 빈 화면을 열지 않게)
-        streaming = self._start_stream()
+        # 영상은 아직 켜지 않는다 (interface H절, 12/14 사생활 송출 규칙): 탐색 중 집 안 영상이 관제로 나가지 않게.
+        # 바닥 person_found / 경로 A arrived 때 켜고, 그 이벤트 detail 에 stream_id 를 싣는다 (_event)
+        self._streaming = False
         body = self.incident.event(
             'emergency_started', severity=severity, abnormal_type=self._abnormal(source), mode='emergency',
             pose=pose, room=self.rooms.room_of(pose[0], pose[1]) if pose else None,
-            target=target, evidence=evidence, detail={'stream_id': self.event_id} if streaming else None)
+            target=target, evidence=evidence, detail=None)
         self.events.enqueue(body)             # 사진·영상 준비를 기다리지 않고 즉시
         self.start_mid = body['message_id']
         self._emerg_nav_reported = None
@@ -884,7 +886,7 @@ class RobotNode(Node):
             'event_id': self.event_id, 'source': self.incident.source, 'severity': self.severity,
             'target': None if t is None else [float(t[0]), float(t[1])], 'nn': self.incident.nn,
             'start_mid': self.start_mid, 'capture_seq': self.capture_seq, 'photo_done': self.photo_done,
-            'started': self._incident_started})
+            'started': self._incident_started, 'streaming': self._streaming})
 
     def _resume_incident(self, plan, snap):
         inc = Incident(snap['event_id'], snap['source'], self.robot_id, self.map_id, tz=self.tz_name)
@@ -912,11 +914,17 @@ class RobotNode(Node):
         self._incident_started = snap.get('started')
         self._last_target = target
         self._emerg_nav_reported = None
-        streaming = self._start_stream()
+        # 재시작 전에 송출 중이었으면 다시 켠다 (H절). 새 송출 시작이므로 이 이벤트 detail 에 stream_id
+        self._streaming = False
+        streaming = bool(snap.get('streaming')) and self._start_stream()
+        self._streaming = streaming
         # 사람 위치(또는 명령 좌표)로 다시 접근해서 다시 확인한다 (로봇은 재시작 동안 사람을 놓쳤음)
         self.flow = EmergencyFlow(target, known_person=False, cfg=self.ecfg)
         self.photo, self._spinning = None, False
-        self._event('assessment_updated', {'target': target, 'detail': {'reason': 'robot_restarted'}}, pose)
+        detail = {'reason': 'robot_restarted'}
+        if streaming:
+            detail['stream_id'] = self.event_id
+        self._event('assessment_updated', {'target': target, 'detail': detail}, pose)
         self.get_logger().warning(f'*** 응급 {self.event_id} 이어 감 (재시작, severity={self.severity}, '
                                   f'다음 message {inc.nn + 1:02d}, 사진 {"끝남" if self.photo_done else "다시"}, '
                                   f'영상 {"송출" if streaming else "없음"}) → {self._fmt(target)} 로 다시 접근')
@@ -984,12 +992,39 @@ class RobotNode(Node):
                                + ', '.join(f'({x}, {y}) cost={self._cost(x, y)} ok={self._spot_ok(x, y)}' for x, y in tried))
         return None
 
+    def _stream_trigger(self, type_, fields):
+        """interface H절: 집 안 원본 영상은 바닥에 쓰러진 사람을 확인했을 때(또는 경로 A 좌표 도착)부터만 송출.
+        가구 위·누워도 되는 구역(침대·요 자리)·사진 금지 방(욕실)에서 발견하면 송출하지 않는다."""
+        if self._streaming or self.incident is None:
+            return False
+        if type_ == 'arrived':
+            return self.incident.source in ('simulation', 'mmwave')     # 경로 A: 낙상 신호가 직접적 → 도착하면 송출
+        if type_ == 'assessment_updated':
+            return self.severity == 'emergency'                         # 격상 = 바닥 누움 + 정지 확인
+        if type_ != 'person_found':
+            return False
+        if (fields.get('evidence') or {}).get('surface') == 'furniture':
+            return False
+        t = fields.get('target')
+        if t is not None:
+            if self.rooms.in_lying_zone(t[0], t[1], margin=self.zone_margin):
+                return False
+            if self.rooms.room_of(t[0], t[1]) in self.rooms.no_photo:
+                return False                                            # 욕실 골격 영상은 미구현 → 원본은 안 보냄
+        return True
+
     def _event(self, type_, fields, pose):
+        detail = fields.get('detail')
+        if self._stream_trigger(type_, fields) and self._start_stream():
+            # ffmpeg 가 없으면 stream_id 를 싣지 않는다 (관제가 빈 화면을 열지 않게)
+            self._streaming = True
+            detail = dict(detail or {}, stream_id=self.event_id)
+            self.get_logger().warning(f'[응급 {self.event_id}] 영상 송출 시작 ({type_})')
         body = self.incident.event(
             type_, severity=self.severity, abnormal_type=self._abnormal(self.incident.source), mode='emergency', pose=pose,
             room=self.rooms.room_of(pose[0], pose[1]) if pose else None,
             target=fields.get('target', self._last_target), evidence=fields.get('evidence'),
-            detail=fields.get('detail'))
+            detail=detail)
         self.events.enqueue(body)
         if type_ == 'capture_done':
             self.photo_done = True
@@ -1034,12 +1069,12 @@ class RobotNode(Node):
                     continue
                 room = self.rooms.room_of(*a[1][:2])
                 if room in self.rooms.no_photo:
-                    # 12/13 결정 4번: 사진 금지 방(욕실) → 사진 없이 영상만. 이유를 남겨 관제가 '실패'로 오해하지 않게
+                    # 12/13 결정 4번 + H절: 사진 금지 방(욕실) → 사진 없음, 원본 영상도 없음(골격 영상은 미구현). 이유를 남겨 관제가 '실패'로 오해하지 않게
                     self.photo_done = True
                     self._event('capture_done', {'detail': {'total': 0, 'reason': 'privacy_zone'}}, pose)
                     self._save_incident()
                     self.get_logger().info(f'[응급 {self.event_id}] 사람 확인 {self._fmt(a[1])} — {room} 은 사진 금지 '
-                                           f'→ 영상만 유지')
+                                           f'→ 사진·원본 영상 없음 (H절)')
                     continue
                 on_furniture = (self.flow.reported or {}).get('surface') == 'furniture'
                 # interface G절: 침대·가구 위에서 발견하면 자는 사람 둘레를 돌지 않는다 → 지금 자리 사진만
@@ -1141,6 +1176,7 @@ class RobotNode(Node):
             self.cmd_pub.publish(Twist())
         self.flow, self.photo, self._spinning = None, None, False
         self.streamer.stop()
+        self._streaming = False
         if self._stream_sub is not None:
             self.destroy_subscription(self._stream_sub)
             self._stream_sub = None

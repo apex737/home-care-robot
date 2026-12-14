@@ -2,7 +2,8 @@
 
 - 조명(illumination): 경로 A(좌표를 받고 출동) + 야간일 때만 켠다. 야간 = 설정한 시간대이거나 영상이 어두움.
   순찰(경로 B)에서는 켜지 않는다 (자는 사람을 깨우지 않게). 응급이 끝나면 끈다.
-- 촬영 LED(rec): 응급 시작~종료 동안 켠다(영상 송출·사진 촬영 구간). "지금 찍어 보내고 있다"를 집 안 사람에게 알림.
+- 촬영 LED(rec): 영상을 관제로 송출하는 동안 켠다(interface H절, 12/14: 송출은 바닥 발견·경로 A 도착부터).
+  "지금 찍어 보내고 있다"를 집 안 사람에게 알림. sending 을 안 주면 예전처럼 응급 동안 켠다.
 실물: Pi4 GPIO 의 LED 모듈(MOSFET 구동)이 /tb3/light·/tb3/rec_led (std_msgs/Bool) 를 구독해 켜고 끈다 (구매 전).
 """
 
@@ -24,7 +25,7 @@ class Lights:
         self.light = False
         self.rec = False
 
-    def update(self, *, emergency, source, night, dark):
+    def update(self, *, emergency, source, night, dark, sending=None):
         """emergency: 응급 중, source: 'simulation'(경로 A)·'robot_camera'(경로 B)·None,
         night: 야간 시간대, dark: 지금 영상이 어두움.
         반환: [('light'|'rec', bool)] 바뀐 것만. 한 번 켠 조명은 응급이 끝날 때까지 유지 (켜면 밝아져 dark 가 풀리므로)."""
@@ -33,7 +34,7 @@ class Lights:
             light = False
         elif self.night_light and source == 'simulation' and (night or dark):
             light = True
-        rec = bool(emergency)
+        rec = bool(emergency) if sending is None else bool(emergency and sending)
         out = []
         if light != self.light:
             self.light = light

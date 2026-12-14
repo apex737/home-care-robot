@@ -53,3 +53,11 @@ def test_not_found_in_dark_says_too_dark():
 def test_not_found_in_light_has_no_reason():
     ev = _run_not_found(dark=False)
     assert ev and ev[0][2] == {}
+
+
+def test_rec_led_follows_sending():
+    """interface H절: 촬영 LED 는 응급 중이라도 영상을 보내기 시작한 뒤에만 켠다."""
+    L = Lights()
+    assert L.update(emergency=True, source='activity_alarm', night=False, dark=False, sending=False) == []
+    assert L.update(emergency=True, source='activity_alarm', night=False, dark=False, sending=True) == [('rec', True)]
+    assert L.update(emergency=False, source=None, night=False, dark=False, sending=False) == [('rec', False)]
