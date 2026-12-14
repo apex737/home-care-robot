@@ -13,6 +13,10 @@
   S2 머리: 머리를 카메라 쪽, 몸은 멀어지게    — 고정 카메라가 '놓치는' 경우 (예상)
   S3 발: 발을 카메라 쪽, 몸은 멀어지게        — 고정 카메라가 '놓치는' 경우 (예상)
   S4 대각: 카메라에 대해 45° 비스듬히         — 중간 (선택)
+  S6A 가림: 침대가 몸 일부(하체 또는 상체 절반)를 가리는 카메라 자리 — '고정 카메라'
+  S6B 옮김: 몸은 그대로, 카메라만 몸 전체가 보이는 자리로 옮김     — '로봇이 자리를 옮긴 뒤'
+      → S6A 에서 판정이 흔들리고 S6B 에서 확정되는지 (능동 인지의 실인체 근거)
+      ../.venv/Scripts/python viewpoint_human.py --camera 1 --scenarios S6A,S6B --note "하체 가림"
 
 조작: 촬영 한 번마다 SPACE.
   SPACE → 준비(prep 초, 마지막 3초 짧은 삐) → 긴 삐 = 측정 시작 → clip 초 가만히 → 짧은 삐 두 번 = 끝 → 대기
@@ -45,9 +49,13 @@ SCENARIOS = {   # ID: (이름, 창 안내(영어), 콘솔 안내)
     'S2': ('head', 'S2 HEAD toward camera', 'S2 머리: 머리를 카메라 쪽으로, 몸은 카메라에서 멀어지게 눕기'),
     'S3': ('feet', 'S3 FEET toward camera', 'S3 발: 발을 카메라 쪽으로, 몸은 카메라에서 멀어지게 눕기'),
     'S4': ('diag', 'S4 DIAGONAL 45 deg', 'S4 대각: 카메라에 대해 45° 비스듬히 눕기'),
+    'S6A': ('occluded', 'S6A OCCLUDED: bed hides part of body',
+            'S6A 가림: 침대 옆 바닥에 눕고, 침대가 몸 일부(하체 또는 상체 절반)를 가리는 자리에 카메라 (높이 11cm)'),
+    'S6B': ('moved', 'S6B MOVED: same body, camera sees all',
+            'S6B 옮김: 몸은 S6A 와 같은 자리·자세 그대로, 카메라만 몸 전체가 보이는 자리로 옮김 (높이 11cm)'),
 }
 FIELDS = ['scenario', 'pose', 'rep', 'frames', 'detect_rate', 'lying_rate', 'lying_confirmed', 'confirmed_at_s',
-          'median_conf', 'variants', 'dist_m', 'cam_h_m', 'model', 'time']
+          'median_conf', 'variants', 'dist_m', 'cam_h_m', 'model', 'note', 'time']
 
 
 def beep(freq, ms, n=1):
@@ -84,6 +92,7 @@ def main():
     ap.add_argument('--clip', type=float, default=10.0, help='측정 시간(초)')
     ap.add_argument('--dist', type=float, default=None, help='카메라~몸 중심 거리(m), 기록용')
     ap.add_argument('--cam-h', type=float, default=None, help='카메라 렌즈 높이(m), 기록용')
+    ap.add_argument('--note', default='', help='기록용 메모 (예: "하체 가림")')
     a = ap.parse_args()
     sids = [s.strip().upper() for s in a.scenarios.split(',') if s.strip().upper() in SCENARIOS]
     if not sids:
@@ -168,7 +177,7 @@ def main():
                        'median_conf': round(statistics.median(rec['confs']), 3) if rec['confs'] else 0.0,
                        'variants': ' '.join(f'{k}:{v}' for k, v in sorted(rec['variants'].items())),
                        'dist_m': a.dist, 'cam_h_m': a.cam_h, 'model': os.path.basename(a.model),
-                       'time': datetime.now().strftime('%H:%M:%S')}
+                       'note': a.note, 'time': datetime.now().strftime('%H:%M:%S')}
                 results = [r for r in results if not (r['scenario'] == sid and r['rep'] == rep)] + [row]
                 save_summary(out_dir, results)          # 촬영마다 저장 (중간에 꺼도 남음)
                 cv2.imwrite(rec['base'] + '.jpg', rec['snap'] if rec['snap'] is not None else vis)
@@ -177,6 +186,8 @@ def main():
                       f'conf 중앙 {row["median_conf"]}')
                 last_done, idx, state = idx, idx + 1, 'wait'
                 if idx < len(plan):
+                    if plan[idx][0] != sid:
+                        print(f'===== {sid} 끝. 다음 시나리오로 바꿀 준비 (카메라·자세) =====')
                     print(f'[다음] {SCENARIOS[plan[idx][0]][2]} (#{plan[idx][1]}) — SPACE')
 
         cv2.imshow('viewpoint_human', vis)
