@@ -163,7 +163,8 @@ EV_FIELDS = ['event_id', 'message_id', 'robot_id', 'ts', 'type', 'source', 'seve
              'map_id', 'pose', 'room', 'target', 'evidence', 'detail']
 EV_TYPES = {'emergency_started', 'arrived', 'nav_failed', 'person_found', 'person_not_found',
             'assessment_updated', 'capture_done', 'emergency_ended'}
-EV_ENUMS = {'source': {'robot_camera', 'mmwave', 'watch', 'manual', 'simulation'},
+EV_ENUMS = {'source': {'robot_camera', 'mmwave', 'watch', 'manual', 'simulation',
+                       'activity_alarm'},   # interface G절 제안 (활동 미감지 출동)
             'severity': {'suspected', 'emergency', 'unknown'},
             'abnormal_type': {'fall_suspected', 'abnormal_posture', 'unresponsive', 'help_requested', 'unknown'}}
 
@@ -180,7 +181,7 @@ def validate_event(b):
     if not re.match(r'^' + re.escape(str(b.get('event_id'))) + r'-\d{2}$', str(b.get('message_id'))):
         errs.append(f'message_id 형식: {b.get("message_id")}')
     if b.get('type') == 'emergency_started' and b.get('evidence') is None \
-            and b.get('source') not in ('mmwave', 'simulation'):
+            and b.get('source') not in ('mmwave', 'simulation', 'activity_alarm'):
         errs.append('emergency_started(robot_camera) 는 evidence 필수')
     return errs
 

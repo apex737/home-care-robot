@@ -133,7 +133,7 @@ def test_flow_upgrade_after_still_floor_lying():
     fl = EmergencyFlow((1.8, -0.5), known_person=True)
     fl.step(0.0, nav_state='idle', obs=seen, pose=(1.2, -0.2, 0), pick=None, ground=('floor', (1.8, -0.5)))
     t, ups = 0.2, []
-    for i in range(80):                                           # 16초: 5초째 한 번 끊김 → 다시 10초
+    for i in range(80):                                           # 16초: 5초째 한 tick 끊김 (1초 미만 → 누적 유지, 12/14)
         ok = i != 25
         ups += [a for a in fl.step(t, nav_state='idle', obs=seen, pose=(1.2, -0.2, 0), pick=None,
                                    ground=('floor', (1.8, -0.5)), still_floor_lying=ok) if a[0] == 'upgrade']
@@ -141,7 +141,7 @@ def test_flow_upgrade_after_still_floor_lying():
             fl._t_up = t
         t += 0.2
     assert len(ups) == 1 and ups[0][1]['posture'] == 'lying'
-    assert fl._t_up >= 0.2 + 26 * 0.2 + 10.0 - 0.3                # 끊긴 뒤부터 10초
+    assert fl._t_up <= 0.2 + 10.0 + 0.5                           # 짧은 끊김은 처음부터 다시 세지 않음
 
 
 def test_streamer_cmd_formats():
@@ -221,3 +221,19 @@ def test_upload_422_then_keep_local_and_400_drop(mock, tmp_path):
     up.enqueue(_meta('evt-20261212-0101', seq=2), _jpeg(320, 240), None)   # 크기 위반 → 400, 재시도 안 함
     assert _wait(lambda: up.stats['dropped'] == 1)
     up.close()
+
+
+def test_photo_holds_before_moving_when_suspected():
+    cfg = PhotoConfig(hold_sec=13.0)
+    ps = PhotoSession((1.0, 0.0), (1.7, 0.0), 0.0, cfg=cfg)
+    acts, t = _run(ps, [(0.2, 'arrived', _fr()), (5.0, 'arrived', None)], _free)
+    assert _kinds(acts) == ['upload'] and ps.phase == 'holding'            # 첫 사진은 바로, 이동은 보류
+    acts, t = _run(ps, [(2.0, 'arrived', None)], _free, t0=t, severity='emergency')
+    assert _kinds(acts) == ['capture_done', 'done']                       # 격상 + 얼굴 사진 → 안 움직이고 끝
+    assert acts[0][2] == {'detail': {'total': 1, 'reason': None}}
+
+
+def test_photo_hold_expires_then_moves():
+    ps = PhotoSession((1.0, 0.0), (1.7, 0.0), 0.0, cfg=PhotoConfig(hold_sec=3.0))
+    acts, t = _run(ps, [(0.2, 'arrived', _fr()), (4.0, 'arrived', None)], _free)
+    assert _kinds(acts) == ['upload', 'go_to']                             # 보류가 끝나도 suspected → 시점 바꾸기

@@ -30,7 +30,7 @@ import requests
 
 EVENT_TYPES = ('emergency_started', 'arrived', 'nav_failed', 'person_found', 'person_not_found',
                'assessment_updated', 'capture_done', 'emergency_ended')
-SOURCES = ('robot_camera', 'mmwave', 'watch', 'manual', 'simulation')
+SOURCES = ('robot_camera', 'mmwave', 'watch', 'manual', 'simulation', 'activity_alarm')   # activity_alarm: 활동 미감지 출동 (interface G절)
 SEVERITIES = ('suspected', 'emergency', 'unknown')
 ABNORMAL_TYPES = ('fall_suspected', 'abnormal_posture', 'unresponsive', 'help_requested', 'unknown')
 
@@ -79,7 +79,7 @@ class Incident:
             raise ValueError(f'type={type_}')
         if severity not in SEVERITIES or abnormal_type not in ABNORMAL_TYPES:
             raise ValueError(f'severity={severity} abnormal_type={abnormal_type}')
-        if type_ == 'emergency_started' and evidence is None and self.source not in ('mmwave', 'simulation'):
+        if type_ == 'emergency_started' and evidence is None and self.source not in ('mmwave', 'simulation', 'activity_alarm'):
             raise ValueError('경로 B(robot_camera) emergency_started 는 evidence 필수')
         self.nn += 1
         return {

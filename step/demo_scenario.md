@@ -9,6 +9,7 @@
   - 터미널에서 실행하면 응급 중에 멈춰 Enter(=관제 해제)를 기다리고, 장면 사이에서도 Enter를 기다린다.
   - 자동으로 진행하면서 `[자막]` 줄을 낸다. 녹화할 때 이 줄을 그대로 자막·내레이션으로 쓴다.
   - 결과는 `~/tb3_sim_out/demo_scenario.txt`에 남는다.
+- 활동 미감지 출동 회귀: `bash tools/sim/demo.sh scenario check,check_bed,check_empty` (침실 바닥 → 격상, 침대 → 사진 1장·격상 없음, 빈집 → `checked_rooms`). 결과 예: `step/data/check_resident_sim.txt`
 - 실물: 같은 순서를 사람이 진행한다. 인형을 놓고 관제 버튼을 누른다. 좌표는 12/21에 잰 값으로 바꾼다(표의 "실물" 칸).
 
 ## 시뮬 리허설 결과 (12/13, 화면 없이, `step/data/demo_rehearsal.txt`)

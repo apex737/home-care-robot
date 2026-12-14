@@ -167,6 +167,65 @@ def door():
     time.sleep(3)
 
 
+# 활동 미감지 출동 (check_resident, interface G절). 바닥 자리는 벽·침대에서 떨어진 곳 (12/13 배치 조건)
+# 둘러보기 지점(room_goals)에서 0.6m 이상 떨어뜨린다: 카메라(0.107m, 세로 41°)는 발밑 약 0.3m 안 바닥을 못 본다
+CHECK_FIGURES = {'check': ('lying_side', 1.30, 0.45, 0.0, 0.0),        # 침대 옆 바닥 (침대 경계 20cm·벽 30cm 이상)
+                 'check_bed': ('lying_side', 1.775, 0.70, 1.5708, 0.15),  # 침대 위
+                 'check_empty': None}                                   # 아무도 없음
+
+
+def check_scene(tag):
+    """활동 미감지 알림 → check_resident → 방 탐색. 기대: 바닥=격상, 침대=furniture·사진 1장, 없음=checked_rooms."""
+    caption({'check': '활동 미감지 · 침실 바닥에 쓰러짐', 'check_bed': '활동 미감지 · 침대에서 자는 중',
+             'check_empty': '활동 미감지 · 집에 아무도 없음'}[tag])
+    left = 65 - (time.monotonic() - LAST_END[0])
+    if left > 0:
+        time.sleep(left)
+    fig = CHECK_FIGURES[tag]
+    if fig:
+        spawn(*fig)
+    n0 = len(events())
+    post('/mock/command', {'command': 'check_resident', 'ttl': 30})
+    st = wait(lambda: [e for e in events()[n0:] if e['type'] == 'emergency_started'], 15, step=0.5)
+    if not st:
+        say(f'{tag} emergency_started 없음 NG')
+        RESULT[tag] = False
+        delete()
+        return
+    e = st[0]
+    eid = e['event_id']
+    caption(f'출동 = 사고 시작 {eid}: source={e["source"]}, abnormal_type={e["abnormal_type"]}, '
+            f'severity={e["severity"]}, target={e["target"]}')
+    res = wait(lambda: [x for x in ev_of(eid) if x['type'] in ('person_found', 'person_not_found')], 200, step=0.5)
+    r = res[0] if res else {}
+    caption(f'{r.get("type")}: evidence={r.get("evidence")} detail={r.get("detail")} room={r.get("room")}')
+    if tag == 'check':
+        up = wait(lambda: [x for x in ev_of(eid) if x['type'] == 'assessment_updated'], 40, step=0.5)
+        ok = r.get('type') == 'person_found' and (r.get('evidence') or {}).get('surface') == 'floor' and bool(up)
+    elif tag == 'check_bed':
+        done = wait(lambda: [x for x in ev_of(eid) if x['type'] == 'capture_done'], 60, step=1.0)
+        time.sleep(15)
+        # 근거만 갱신(자세 unknown → lying)은 괜찮다. severity 가 emergency 로 바뀌면 NG (침대는 격상하지 않음)
+        up = [x for x in ev_of(eid) if x['type'] == 'assessment_updated' and x['severity'] == 'emergency']
+        total = (done[0].get('detail') or {}).get('total') if done else None
+        caption(f'사진 {total}장, 격상 {"있음(NG)" if up else "없음"}')
+        ok = (r.get('type') == 'person_found' and (r.get('evidence') or {}).get('surface') == 'furniture'
+              and bool(done) and (total or 0) <= 1 and not up)
+    else:
+        ok = r.get('type') == 'person_not_found' and (r.get('detail') or {}).get('checked_rooms') == ['living', 'bedroom']
+    end_emergency(tag)
+    LAST_END[0] = time.monotonic()
+    back = wait(lambda: hb() and hb()['mode'] == 'patrol' and hb()['event_id'] is None, 20)
+    seq = [x['type'] for x in ev_of(eid)]
+    caption(f'이벤트: {" → ".join(seq)}')
+    RESULT[tag] = bool(ok and back and seq[-1] == 'emergency_ended' and e['abnormal_type'] == 'unresponsive'
+                       and e['source'] == 'activity_alarm')
+    say(f'{tag} {"OK" if RESULT[tag] else "NG"}')
+    if fig:
+        delete()
+    time.sleep(3)
+
+
 def main():
     only = sys.argv[1].split(',') if len(sys.argv) > 1 else ['1', '2B', '2A']
     s5.OUT.clear()
@@ -182,11 +241,15 @@ def main():
         say('준비 안 됨: 먼저 bash tools/sim/demo.sh up (다른 터미널에서 돌고 있으면 끝날 때까지 기다림)')
         sys.exit(1)
     say(f'로봇 순찰 중 {"OK" if ok else "NG (demo.sh up 을 먼저)"}')
-    names = {'1': '데모 1 평상시', '2B': '데모 2-B 순찰 중 발견', '2A': '데모 2-A mmWave 좌표', 'door': '검증 문틀'}
+    names = {'1': '데모 1 평상시', '2B': '데모 2-B 순찰 중 발견', '2A': '데모 2-A mmWave 좌표', 'door': '검증 문틀',
+             'check': '활동 미감지 바닥', 'check_bed': '활동 미감지 침대', 'check_empty': '활동 미감지 빈집'}
     for i, tag in enumerate(only):
         if i > 0:
             pause(f'다음 장면: {names[tag]}')
-        {'1': demo1, '2B': demo2b, '2A': demo2a, 'door': door}[tag]()
+        if tag.startswith('check'):
+            check_scene(tag)
+        else:
+            {'1': demo1, '2B': demo2b, '2A': demo2a, 'door': door}[tag]()
     say(f'=== 결과 {RESULT}')
     with open(os.path.join(s5.S, 'demo_scenario.txt'), 'w', encoding='utf-8') as f:
         f.write('\n'.join(s5.OUT) + '\n')

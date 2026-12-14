@@ -11,6 +11,9 @@ robot_node 가 0.2초마다 step() 을 부르고, 돌려받은 '행동' 목록�
                             │ nav_failed → 다음 접근점 (다 실패하면 이 자리에서 looking)
                          looking 에서 못 찾음 → spinning(360°) → alt(반경 1m 접근점 2곳, 각자 looking) → not_found
     경로 B (이미 보고 있음): start ──바로──▶ found (person_found 에 관찰 근거)
+    활동 미감지 (좌표 없음, check_resident): room_going ──▶ looking ──못 찾음──▶ spinning ──▶ 다음 방 …
+                            │ 사람 보임 → 그 사람 바닥 투영 좌표로 경로 A 접근(approaching) → found
+                            └ 모든 방을 봐도 없음 → not_found (detail.checked_rooms)
     found 뒤 자세가 바뀌어 일정 시간 이어지면 assessment_updated.
 """
 import math
@@ -31,6 +34,8 @@ class EmergencyConfig:
     spin_timeout_factor: float = 1.6   # 2π/spin_speed × 이만큼 지나면 회전 끝 (미끄러짐 대비)
     assess_sec: float = 3.0        # 확인 뒤 자세가 바뀐 채 이만큼 이어지면 assessment_updated
     upgrade_sec: float = 10.0      # 확인 뒤 바닥 누움 + 정지(로봇도 정지)가 이만큼 → ('upgrade',) (suspected → emergency)
+    upgrade_ratio: float = 0.7     # 최근 upgrade_sec 창에서 이 비율 이상이 '바닥 누움 + 정지'면 격상 (12/14: 비전 흔들림 흡수,
+                                   # 비전 낙상 필터의 '2초 중 70%'와 같은 방식)
     dark_ratio: float = 0.5        # 찾아본 시간 중 이 비율 넘게 어두웠으면 person_not_found 이유 = too_dark (12/13 결정 3번)
 
 
@@ -42,8 +47,13 @@ def evidence_from(obs, surface='unknown'):
 
 
 class EmergencyFlow:
-    def __init__(self, target, known_person=False, cfg=None, known_evidence=None):
+    def __init__(self, target, known_person=False, cfg=None, known_evidence=None, rooms_plan=None):
+        """rooms_plan: 활동 미감지 탐색일 때 [(방 이름, (x, y, yaw 또는 None)), ...] 둘러볼 순서. target 은 None."""
         self.cfg = cfg or EmergencyConfig()
+        self.rooms_left = list(rooms_plan or [])
+        self.room_mode = bool(self.rooms_left)  # 방을 차례로 둘러보는 중 (사람을 보면 False → 경로 A 접근)
+        self.room = None                     # 지금 둘러보는 방
+        self.checked_rooms = []              # 다 둘러봤는데 사람이 없던 방
         self.known_evidence = known_evidence   # 경로 B: 신고 근거(10초 관찰). 지금 한 프레임보다 믿을 만함
         self.target = target                 # 대상 좌표 (경로 A: 명령 좌표, 경로 B: 사람 추정 위치)
         self.known = known_person
@@ -62,6 +72,8 @@ class EmergencyFlow:
         self._assess_since = None
         self.visited = []                    # 사람을 찾아본 자리들 (로그용)
         self.still_lying_sec = 0.0           # 확인 뒤 바닥 누움 + 정지 누적 (격상 판단)
+        self._still_hist = []                # 격상 판단 창: (t, dt, 조건 충족 여부)
+        self._found_t = None
         self.upgraded = False
         self._last_t = None
         self.search_ticks = 0                # 사람을 찾아본(looking·spinning) tick 수
@@ -82,10 +94,17 @@ class EmergencyFlow:
             self.search_ticks += 1
             self.dark_ticks += bool((obs or {}).get('too_dark'))
         if self.phase == 'start':
+            if self.room_mode:
+                return self._next_room(acts)
             if self.known:
                 return self._found(obs, surface, gpos or self.target, acts)
             self.goals = list(pick(self.target, c.approach_dist, c.max_approach_tries, ()))
             return self._next_goal(acts, 'approaching')
+
+        if self.phase == 'room_going':
+            if nav_state in ('arrived', 'failed', 'idle'):   # 못 가도 그 자리에서라도 둘러본다
+                return self._start_looking(now, acts)
+            return acts
 
         if self.phase in ('approaching', 'alt_approaching'):
             if nav_state == 'arrived':
@@ -104,6 +123,12 @@ class EmergencyFlow:
             if now - self.look_start < c.settle_sec:
                 return acts
             if self._hit(obs):
+                if self.room_mode and gpos is not None:
+                    return self._approach_seen(gpos, acts, pick)
+                if gpos is None and self.target is None and pose is not None:
+                    # 방 탐색 중 바닥 좌표를 못 구함(침대 위 사람은 박스 아래점이 수평선 위) → 로봇 앞 1m 로 추정
+                    gpos = (pose[0] + math.cos(pose[2]), pose[1] + math.sin(pose[2]))
+                self.room_mode = False
                 return self._found(obs, surface, gpos, acts)
             if now - self.look_start >= c.settle_sec + c.look_sec:
                 if pose is not None:
@@ -136,8 +161,14 @@ class EmergencyFlow:
             self._watch_assessment(now, obs, surface, acts)
             # 12/13 결정: 로봇이 직접 바닥 누움 + 10초 정지를 확인하면 emergency 로 (경로 A, 경로 B suspected 공통).
             # 노드는 지금 severity 가 suspected 일 때만 assessment_updated 를 보낸다
-            self.still_lying_sec = self.still_lying_sec + dt if still_floor_lying else 0.0
-            if not self.upgraded and self.still_lying_sec >= c.upgrade_sec:
+            if self._found_t is None:
+                self._found_t = now
+            self._still_hist.append((now, dt, bool(still_floor_lying)))
+            self._still_hist = [h for h in self._still_hist if h[0] > now - c.upgrade_sec]
+            total = sum(h[1] for h in self._still_hist)
+            self.still_lying_sec = sum(h[1] for h in self._still_hist if h[2])   # 로그용: 창 안 충족 시간
+            full = now - self._found_t >= c.upgrade_sec - 1e-6
+            if not self.upgraded and full and total > 0 and self.still_lying_sec / total >= c.upgrade_ratio:
                 self.upgraded = True
                 acts.append(('upgrade', evidence_from(obs, surface if surface != 'unknown' else 'floor')))
             return acts
@@ -174,16 +205,41 @@ class EmergencyFlow:
         self.phase, self.look_start, self.hits = 'looking', now, 0
         return acts
 
+    def _next_room(self, acts):
+        self.room, g = self.rooms_left.pop(0)
+        self.spun, self.phase = False, 'room_going'
+        acts.append(('go_to', g[0], g[1], g[2]))
+        return acts
+
+    def _approach_seen(self, gpos, acts, pick):
+        """방을 둘러보다 사람을 봄 → 그 위치를 목표로 경로 A 와 같은 접근 (도착 → looking → found)."""
+        self.room_mode, self.target, self.spun = False, tuple(gpos[:2]), False
+        self.goals = list(pick(self.target, self.cfg.approach_dist, self.cfg.max_approach_tries, ()))
+        return self._next_goal(acts, 'approaching')
+
+    def _not_found(self, acts):
+        self.phase = 'not_found'
+        # 찾아본 자리(visited)·회전(spun)은 로봇 로그에만. 어두워서 못 본 것은 '사람 없음'이 아니므로 이유를 붙인다
+        detail = {}
+        if self.too_dark():
+            detail['reason'] = 'too_dark'
+        if self.checked_rooms or self.room is not None:   # 활동 미감지 탐색 (interface G절)
+            detail['checked_rooms'] = list(self.checked_rooms)
+        acts.append(('event', 'person_not_found', {'detail': detail} if detail else {}))
+        return acts
+
     def _after_spot(self, now, acts, pick):
-        """한 자리에서 못 찾음 → 다른 접근점(반경 alt_dist) → 다 돌았으면 person_not_found."""
+        """한 자리에서 못 찾음 → (방 탐색이면) 다음 방 / 다른 접근점(반경 alt_dist) → 다 돌았으면 person_not_found."""
+        if self.room_mode:
+            self.checked_rooms.append(self.room)
+            if self.rooms_left:
+                return self._next_room(acts)
+            return self._not_found(acts)
         if self.alt_left is None:
             self.alt_left = list(pick(self.target, self.cfg.alt_dist, self.cfg.alt_count, list(self.visited)))
         if self.alt_left:
             return self._next_alt(acts)
-        self.phase = 'not_found'
-        # 찾아본 자리(visited)·회전(spun)은 로봇 로그에만. 어두워서 못 본 것은 '사람 없음'이 아니므로 이유를 붙인다
-        acts.append(('event', 'person_not_found', {'detail': {'reason': 'too_dark'}} if self.too_dark() else {}))
-        return acts
+        return self._not_found(acts)
 
     def _found(self, obs, surface, position, acts):
         self.phase = 'found'
@@ -227,6 +283,7 @@ class PhotoConfig:
     angles_deg: tuple = (90.0, -90.0, 180.0)   # 첫 시점 기준 추가 각도 (목표 90° 간격)
     dists: tuple = (0.7, 0.5)      # 각 각도에서 시도할 거리 (빈 곳이 없으면 근접 = 전신 포기)
     angle_offsets_deg: tuple = (0.0, 30.0, -30.0)   # 목표 각도가 막혔을 때 비켜 볼 각도
+    hold_sec: float = 0.0          # suspected 면 시점 바꾸기 전에 제자리에서 이만큼 지켜봄 (격상 판단이 먼저, 12/14)
 
 
 class PhotoSession:
@@ -294,6 +351,10 @@ class PhotoSession:
                 self._take_best(acts)
                 return self._next_spot(now, acts, pick_at)
             return acts
+        if self.phase == 'holding':
+            if self.severity == 'emergency' or now - self.start >= c.hold_sec:
+                return self._next_spot(now, acts, pick_at)
+            return acts
         if self.phase == 'moving':
             if nav_state == 'arrived':
                 self.phase, self.spot_start, self.best = 'waiting', now, None
@@ -330,6 +391,9 @@ class PhotoSession:
         c = self.cfg
         if self.severity == 'emergency' and self.face_photos > 0:
             return self._finish(acts, None)          # 이미 확정 + 얼굴 사진 있음 → 움직일 이유 없음
+        if self.severity != 'emergency' and now - self.start < c.hold_sec and self.extra_tried == 0:
+            self.phase = 'holding'                   # 먼저 제자리에서 지켜봄 (바닥 누움 + 정지 10초 → 격상)
+            return acts
         while self.angles and self.extra_tried < c.extra_max:
             a = self.angles.pop(0)
             self.extra_tried += 1

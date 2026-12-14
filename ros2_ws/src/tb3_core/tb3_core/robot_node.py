@@ -16,6 +16,7 @@ Step 6·7 의 접근 정차·captures·end_emergency 보강도 이 노드에 붙
                    ▲                                       │  │
                    └────────────── dismiss ────────────────┘  └─reposition─▶ repositioning ─도착─▶ observing
     patrol/idle ──(명령 simulate_mmwave)──▶ emergency (경로 A: 이벤트 먼저 보내고 좌표 접근점으로 출발)
+    patrol/idle ──(명령 check_resident)──▶ emergency (활동 미감지: 사고를 열고 방을 차례로 둘러봄, 좌표 없는 경로 A)
     emergency 안 (Step 6, tb3_core.emergency): 접근(경로 A) → arrived/nav_failed → 사람 확인(person_found) 또는
               360° 탐색 → 반경 1m 접근점 2곳 → person_not_found. 확인 뒤 사진(PhotoSession) → capture_done.
               응급 시작~종료 동안 카메라 영상을 MediaMTX 로 송출 (streamer.py), 사진은 captures.py 가 올림
@@ -28,6 +29,7 @@ import math
 import os
 import time
 import uuid
+from dataclasses import replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -77,6 +79,7 @@ class RobotNode(Node):
         p('http_timeout', 1.0)
         p('rooms_file', os.path.join(home, 'maps', 'home-01_rooms.yaml'))
         p('patrol_rooms', ['living', 'bedroom'])
+        p('check_rooms', ['living', 'bedroom'])   # 활동 미감지 출동(check_resident) 때 둘러볼 방 순서 (room_goals 에서 봄)
         p('dwell_sec', 5.0)
         p('retry_wait_sec', 3.0)
         p('go_to_timeout', 90.0)
@@ -181,7 +184,9 @@ class RobotNode(Node):
         self.robot_id, self.map_id, self.tz_name = g('robot_id'), g('map_id'), g('timezone')
 
         self.hb = HeartbeatBuilder(g('robot_id'), g('map_id'), tz=g('timezone'))
+        self.check_rooms = list(g('check_rooms'))
         self.cmds = CommandTracker(handlers={'simulate_mmwave': self._cmd_simulate_mmwave,
+                                             'check_resident': self._cmd_check_resident,
                                              'end_emergency': self._cmd_end_emergency},
                                    guard=self._command_guard, tz=g('timezone'), logger=self.get_logger().info)
         token = os.environ.get('TB3_SERVER_TOKEN', g('token'))
@@ -224,6 +229,7 @@ class RobotNode(Node):
         self._last_decision = None
         self._emerg_nav_reported = None
         self._last_target = None
+        self._upgrade_log_t = 0.0
         # 관찰할 때 로봇이 정말 멈췄는지: 이동 취소 후에도 2초 넘게 조금씩 회전하는 것을 12/12 시험에서 확인
         self.still_lin, self.still_ang = g('still_lin'), g('still_ang')
         self.face_deadband, self.face_gain, self.face_max_w = g('face_deadband'), g('face_gain'), g('face_max_w')
@@ -809,6 +815,8 @@ class RobotNode(Node):
         m = self.wall_clearance
         if any(self.rooms.room_of(x + dx, y + dy) is None for dx, dy in ((m, 0), (-m, 0), (0, m), (0, -m))):
             return False
+        if self._straddles((x, y)):                  # 문 통로에 걸친 자리 (12/14: 경로 A 접근점도 '벽에 낀' 연출 방지)
+            return False
         return self.rooms.in_lying_zone(x, y, margin=m) is None
 
     @staticmethod
@@ -823,7 +831,12 @@ class RobotNode(Node):
                 f'others={s["others_near"]}')
 
     # ------------------------------------------------------------------ 응급
-    def _start_emergency(self, source, severity, target, evidence, why):
+    @staticmethod
+    def _abnormal(source):
+        """활동 미감지 출동은 '낙상 의심'이 아니라 '응답 없음'으로 (interface G절)."""
+        return 'unresponsive' if source == 'activity_alarm' else 'fall_suspected'
+
+    def _start_emergency(self, source, severity, target, evidence, why, rooms_plan=None):
         t0 = time.monotonic()
         self.patrol.stop()
         self.finding, self.sub = None, 'patrolling'
@@ -835,7 +848,7 @@ class RobotNode(Node):
         # 영상: 경로 이름 = event_id. ffmpeg 가 없으면 stream_id 를 싣지 않는다 (관제가 빈 화면을 열지 않게)
         streaming = self._start_stream()
         body = self.incident.event(
-            'emergency_started', severity=severity, abnormal_type='fall_suspected', mode='emergency',
+            'emergency_started', severity=severity, abnormal_type=self._abnormal(source), mode='emergency',
             pose=pose, room=self.rooms.room_of(pose[0], pose[1]) if pose else None,
             target=target, evidence=evidence, detail={'stream_id': self.event_id} if streaming else None)
         self.events.enqueue(body)             # 사진·영상 준비를 기다리지 않고 즉시
@@ -844,7 +857,7 @@ class RobotNode(Node):
         self._last_target = target
         # 경로 B 는 이미 사람을 보고 있음 → 바로 person_found. 경로 A 는 좌표 둘레 접근점부터
         self.flow = EmergencyFlow(target, known_person=(source == 'robot_camera'), cfg=self.ecfg,
-                                  known_evidence=evidence)
+                                  known_evidence=evidence, rooms_plan=rooms_plan)
         self.photo, self.capture_seq, self._spinning = None, 0, False
         self.photo_done, self._incident_started = False, time.time()
         self._save_incident()
@@ -882,7 +895,7 @@ class RobotNode(Node):
         if plan == 'stale' or target is None:
             # 너무 오래된 응급(또는 목표 좌표 없음)은 이어 가지 않는다 → 그 사실을 알리고 닫는다 (합의 메모 F절)
             body = inc.event('emergency_ended', severity=snap.get('severity') or 'suspected',
-                             abnormal_type='fall_suspected', mode='patrol', pose=pose, room=room,
+                             abnormal_type=self._abnormal(snap['source']), mode='patrol', pose=pose, room=room,
                              detail={'reason': 'robot_restarted_stale'})
             self.events.enqueue(body)
             self.incident_store.clear()
@@ -923,11 +936,23 @@ class RobotNode(Node):
         still_floor_lying = bool(o and o.get('lying_confirmed') and o.get('activity') == 'stationary'
                                  and ground is not None and ground[0] != 'furniture' and not zone
                                  and self.nav.state != 'moving' and not self._spinning and not self.robot_moving)
+        if self.flow.phase == 'found' and self.severity == 'suspected' and now - self._upgrade_log_t >= 2.0:
+            self._upgrade_log_t = now           # 격상(바닥 누움 + 10초 정지)이 안 될 때 무엇이 막는지
+            self.get_logger().info(
+                f'[격상 판단 {self.event_id}] 누움확정={bool(o and o.get("lying_confirmed"))} '
+                f'activity={o and o.get("activity")} surface={ground[0] if ground else None} 구역={zone} '
+                f'주행={self.nav.state} 회전={self._spinning} 로봇이동={self.robot_moving} '
+                f'누적={self.flow.still_lying_sec:.1f}s')
         before = self.flow.phase
         acts = self.flow.step(now, nav_state=self.nav.state, obs=o, pose=pose, pick=self._pick, ground=ground,
                               still_floor_lying=still_floor_lying)
         if self.flow.phase != before:
-            self.get_logger().info(f'[응급 {self.event_id}] {before} → {self.flow.phase}')
+            self.get_logger().info(f'[응급 {self.event_id}] {before} → {self.flow.phase}'
+                                   + (f' ({self.flow.room})' if self.flow.room_mode else ''))
+        if self._last_target is None and self.flow.target is not None:
+            # 활동 미감지 탐색 중 사람을 봄 → 그 위치가 목표 (가상 장애물·재시작 이어 가기·종료 후 무시 기준)
+            self._last_target = tuple(self.flow.target)
+            self._save_incident()
         self._run_actions(acts, pose)
         if self.photo is not None:
             self._run_actions(self.photo.step(now, nav_state=self.nav.state, frame=self._capture_frame(),
@@ -961,7 +986,7 @@ class RobotNode(Node):
 
     def _event(self, type_, fields, pose):
         body = self.incident.event(
-            type_, severity=self.severity, abnormal_type='fall_suspected', mode='emergency', pose=pose,
+            type_, severity=self.severity, abnormal_type=self._abnormal(self.incident.source), mode='emergency', pose=pose,
             room=self.rooms.room_of(pose[0], pose[1]) if pose else None,
             target=fields.get('target', self._last_target), evidence=fields.get('evidence'),
             detail=fields.get('detail'))
@@ -996,6 +1021,11 @@ class RobotNode(Node):
                     self.get_logger().info(f'[응급 {self.event_id}] 찾아본 자리 {self.flow.visited} '
                                            f'360° 회전 {"함" if self.flow.spun else "못 함"}')
             elif kind == 'found':
+                if a[1] is None:                                 # 사람 위치를 모름 → 사진 없이 영상만 (노드가 죽지 않게)
+                    self.get_logger().warning(f'[응급 {self.event_id}] 사람 확인했지만 위치 모름 → 사진 생략')
+                    if not self.photo_done:
+                        self._event('capture_done', {'detail': {'total': 0, 'reason': 'person_not_visible'}}, pose)
+                    continue
                 self._last_target = a[1]                         # 가상 장애물·종료 후 무시 위치도 사람 위치로
                 self._save_incident()
                 if self.photo_done:
@@ -1011,8 +1041,18 @@ class RobotNode(Node):
                     self.get_logger().info(f'[응급 {self.event_id}] 사람 확인 {self._fmt(a[1])} — {room} 은 사진 금지 '
                                            f'→ 영상만 유지')
                     continue
-                self.photo = PhotoSession(a[1], pose[:2] if pose else None, time.monotonic(), cfg=self.phcfg)
-                self.get_logger().info(f'[응급 {self.event_id}] 사람 확인 {self._fmt(a[1])} → 촬영 시작')
+                on_furniture = (self.flow.reported or {}).get('surface') == 'furniture'
+                # interface G절: 침대·가구 위에서 발견하면 자는 사람 둘레를 돌지 않는다 → 지금 자리 사진만
+                if on_furniture:
+                    cfg = replace(self.phcfg, extra_max=0)
+                elif self.severity == 'suspected':
+                    # 바닥(또는 모름) + 아직 suspected → 움직이기 전에 격상 판단(10초 정지)부터
+                    cfg = replace(self.phcfg, hold_sec=self.ecfg.upgrade_sec + 3.0)
+                else:
+                    cfg = self.phcfg
+                self.photo = PhotoSession(a[1], pose[:2] if pose else None, time.monotonic(), cfg=cfg)
+                self.get_logger().info(f'[응급 {self.event_id}] 사람 확인 {self._fmt(a[1])} → 촬영 시작'
+                                       + (' (가구 위: 시점 바꾸기 없음)' if on_furniture else ''))
             elif kind == 'upload':
                 self._upload(a[1], pose)
             elif kind == 'upgrade':
@@ -1072,6 +1112,19 @@ class RobotNode(Node):
         # 접근점 고르기·이동은 다음 tick 의 EmergencyFlow 가 (costmap 상 빈 점, 좌표에서 approach_dist)
         return COMPLETED, None
 
+    def _cmd_check_resident(self, resp):
+        """활동 미감지 출동 (interface G절): 순찰 중단 → emergency_started(source=activity_alarm, unresponsive,
+        suspected, target=null) → check_rooms 순서로 방마다 둘러봄. 이후는 경로 A 와 같음."""
+        plan = [(r, self.rooms.goal_of(r)) for r in self.check_rooms if self.rooms.goal_of(r) is not None]
+        if not plan:
+            return FAILED, 'no_rooms_to_check'
+        if not self.nav._client.server_is_ready():
+            return FAILED, 'nav2_unavailable'
+        self.nav.cancel()
+        self._start_emergency(source='activity_alarm', severity='suspected', target=None, evidence=None,
+                              why=f'명령 {resp.get("command_id")}, 둘러볼 방 {[r for r, _ in plan]}', rooms_plan=plan)
+        return COMPLETED, None
+
     def _cmd_end_emergency(self, resp):
         """응급 모드 종료 (Step 7 에서 스트림 정리·재전송 큐 확인 등 보강). 사고 해결과는 별개."""
         if self.mode != 'emergency':
@@ -1093,7 +1146,7 @@ class RobotNode(Node):
             self._stream_sub = None
         start = self.incident
         body = start.event('emergency_ended', severity=self.severity,   # 그 사고의 마지막 severity (합의 메모 A9)
-                           abnormal_type='fall_suspected', mode='patrol', pose=pose,
+                           abnormal_type=self._abnormal(start.source), mode='patrol', pose=pose,
                            room=self.rooms.room_of(pose[0], pose[1]) if pose else None)
         self.events.enqueue(body)
         self.incident_store.clear()
