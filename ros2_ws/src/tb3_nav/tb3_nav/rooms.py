@@ -45,6 +45,11 @@ class RoomMap:
         if d and len(d) != 3:
             raise ValueError(f'rooms 파일 dock.front 는 [x, y, yaw] 세 값이어야 함: {d}')
         self.dock_front = None if not d else (float(d[0]), float(d[1]), float(d[2]))
+        # 복약 배달 할머니 자리 (x, y) 또는 None
+        ms = data.get('med_spot')
+        if ms is not None and len(ms) != 2:
+            raise ValueError(f'rooms 파일 med_spot 은 [x, y] 두 값이어야 함: {ms}')
+        self.med_spot = None if not ms else (float(ms[0]), float(ms[1]))
 
     @classmethod
     def load(cls, path):

@@ -98,8 +98,8 @@
 | 값 | 어디에 | 뜻 |
 |---|---|---|
 | heartbeat `docked` (bool, 새 필드, **로봇 쪽 구현됨 12/14**) | heartbeat | 독에 정차함. 서버가 이 값을 보고 Dobot 적재를 지시. 항상 실림(독 없는 순찰 운영이면 `false`). 독에 들어가는 동안·대기 중 `mode=idle` |
-| 명령 `deliver_medication` | heartbeat 응답 명령 | Dobot 적재 완료 뒤 서버가 보냄. `command_result`는 접수 즉시: `completed` / `failed`(`not_docked`, `busy_emergency`) |
-| heartbeat `medication` (새 필드) | heartbeat | `null`(부팅 뒤 배달 전) 또는 `{"command_id": "...", "state": ...}`. 마지막 값을 다음 배달까지 계속 싣는다 |
+| 명령 `deliver_medication` (**로봇 쪽 구현됨 12/14**) | heartbeat 응답 명령 | Dobot 적재 완료 뒤 서버가 보냄. `command_result`는 접수 즉시: `completed` / `failed`(`not_docked`, `busy_emergency`, `no_med_spot`(설정에 할머니 자리 없음), `nav2_unavailable`) |
+| heartbeat `medication` (새 필드, **로봇 쪽 구현됨 12/14**) | heartbeat | `null`(부팅 뒤 배달 전) 또는 `{"command_id": "...", "state": ...}`. 마지막 값을 다음 배달까지 계속 싣는다 |
 
 `medication.state`
 - `delivering`: 접수 ~ 할머니 자리에서 음성 재생 전

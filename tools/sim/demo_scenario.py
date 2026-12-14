@@ -27,6 +27,7 @@ say, post, hb, events, wait, spawn, delete, end_emergency = (
 B_FIGURE = ('lying_side', 1.85, -0.45, 3.1416)       # 침실 바닥 (침대 밖)
 A_FIGURE = ('lying_side', -0.60, 0.60, 0.0)          # 거실 구석 바닥
 A_COORD = (-0.50, 0.50)                              # mmWave 좌표 (사람에서 약 0.14m 어긋남)
+MED_FIGURE = ('standing', -0.60, 0.60, -1.30)        # 할머니 자리(med_spot)에 선 자세 (독 앞 접근점 쪽을 바라봄)
 VIDEO_HOLD_SEC = 8.0                                 # 사진이 끝난 뒤 실시간 영상을 보여 주는 시간
 RESULT = {}
 HOME = ['patrol']                                    # 평소 mode: 순찰 운영 patrol, 독 대기 운영(DEMO_IDLE=dock) idle
@@ -129,6 +130,60 @@ def dock_scene():
     d2 = wait(lambda: hb() and hb()['docked'] and hb()['mode'] == 'idle', 180, step=1.0)
     caption(f'해제 뒤 독 복귀 {"OK" if d2 else "NG"} ({time.monotonic() - t1:.0f}초)')
     RESULT['dock'] = bool(d1 and left and ok and d2)
+    time.sleep(3)
+
+
+def med_scene():
+    """복약 배달 (DEMO_IDLE=dock):
+    1) 할머니 자리에 선 마네킹 → deliver_medication → delivering → delivered → 15초 대기 → 독 재정차
+    2) 사람 없음 → deliver_medication → delivering → 360° 탐색 → person_not_seen → 독 재정차 (응급 아님)
+    """
+    caption('복약 배달 1 · 할머니 자리에 사람이 있음: 적재 완료 후 deliver_medication 명령 수신')
+    t0 = time.monotonic()
+    d1 = wait(lambda: hb() and hb().get('docked') and hb()['mode'] == 'idle', 180, step=1.0)
+    if not d1:
+        caption('독 정차 대기 실패 NG')
+        RESULT['med'] = False
+        return
+    n0 = len(events())
+    spawn(*MED_FIGURE)
+    c1 = post('/mock/command', {'command': 'deliver_medication', 'ttl': 30})
+    cid1 = c1['command_id']
+    g1 = wait(lambda: (h := hb()) and not h.get('docked') and h['mode'] == 'idle'
+              and h.get('medication') == {'command_id': cid1, 'state': 'delivering'}, 25, step=0.5)
+    caption(f'배달 출발({cid1}) {"OK" if g1 else "NG"}: mode=idle 유지, state=delivering, 독 후진 이탈')
+    deliv = wait(lambda: (h := hb()) and h.get('medication') == {'command_id': cid1, 'state': 'delivered'},
+                 200, step=0.5)
+    t_deliv = time.monotonic()
+    caption(f'사람 확인·음성 안내 → state=delivered {"OK" if deliv else "NG"} ({t_deliv - t0:.0f}초) → 15초 대기 후 복귀')
+    d2 = wait(lambda: (h := hb()) and h.get('docked') and h['mode'] == 'idle', 180, step=1.0)
+    dt_back = time.monotonic() - t_deliv
+    keep1 = (hb() or {}).get('medication') == {'command_id': cid1, 'state': 'delivered'}
+    caption(f'15초 대기 + 독 재정차 {"OK" if d2 else "NG"} (전달 후 {dt_back:.0f}초, 상태 유지={keep1})')
+    delete()
+    ok1 = bool(g1 and deliv and d2 and dt_back >= 15.0 and keep1 and len(events()) == n0)
+    if not ok1:
+        say(f'med(사람 있음) NG: g1={bool(g1)} deliv={bool(deliv)} d2={bool(d2)} dt_back={dt_back:.1f}s '
+            f'keep1={keep1} events={len(events()) - n0}')
+        RESULT['med'] = False
+        return
+    time.sleep(3)
+
+    caption('복약 배달 2 · 자리에 사람이 없음: 제자리 360° 확인 후 person_not_seen 보고 및 복귀(응급 아님)')
+    t2 = time.monotonic()
+    c2 = post('/mock/command', {'command': 'deliver_medication', 'ttl': 30})
+    cid2 = c2['command_id']
+    g2 = wait(lambda: (h := hb()) and not h.get('docked') and h['mode'] == 'idle'
+              and h.get('medication') == {'command_id': cid2, 'state': 'delivering'}, 25, step=0.5)
+    not_seen = wait(lambda: (h := hb()) and h.get('medication') == {'command_id': cid2, 'state': 'person_not_seen'},
+                    240, step=0.5)
+    caption(f'360° 탐색 후 미발견 → state=person_not_seen {"OK" if not_seen else "NG"} ({time.monotonic() - t2:.0f}초)')
+    d3 = wait(lambda: (h := hb()) and h.get('docked') and h['mode'] == 'idle', 180, step=1.0)
+    keep2 = (hb() or {}).get('medication') == {'command_id': cid2, 'state': 'person_not_seen'}
+    no_ev = len(events()) == n0
+    caption(f'미전달 후 독 재정차 {"OK" if d3 else "NG"} (상태 유지={keep2}, 응급 이벤트 없음={no_ev})')
+    RESULT['med'] = bool(ok1 and g2 and not_seen and d3 and keep2 and no_ev)
+    say(f'med {"OK" if RESULT["med"] else "NG"}')
     time.sleep(3)
 
 
@@ -290,14 +345,15 @@ def main():
     HOME[0] = 'idle' if hb().get('docked') else 'patrol'
     say(f'로봇 {"순찰" if HOME[0] == "patrol" else "독 대기 운영"} 중 OK')
     names = {'1': '데모 1 평상시', '2B': '데모 2-B 순찰 중 발견', '2A': '데모 2-A mmWave 좌표', 'door': '검증 문틀',
-             'dock': '독 대기 → 출동 → 복귀', 'check': '활동 미감지 바닥', 'check_bed': '활동 미감지 침대', 'check_empty': '활동 미감지 빈집'}
+             'dock': '독 대기 → 출동 → 복귀', 'med': '복약 배달 (전달·미발견)',
+             'check': '활동 미감지 바닥', 'check_bed': '활동 미감지 침대', 'check_empty': '활동 미감지 빈집'}
     for i, tag in enumerate(only):
         if i > 0:
             pause(f'다음 장면: {names[tag]}')
         if tag.startswith('check'):
             check_scene(tag)
         else:
-            {'1': demo1, '2B': demo2b, '2A': demo2a, 'door': door, 'dock': dock_scene}[tag]()
+            {'1': demo1, '2B': demo2b, '2A': demo2a, 'door': door, 'dock': dock_scene, 'med': med_scene}[tag]()
     say(f'=== 결과 {RESULT}')
     with open(os.path.join(s5.S, 'demo_scenario.txt'), 'w', encoding='utf-8') as f:
         f.write('\n'.join(s5.OUT) + '\n')

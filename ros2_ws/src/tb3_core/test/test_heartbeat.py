@@ -9,7 +9,7 @@ from tb3_core.heartbeat import CommandTracker, HeartbeatBuilder
 KST = ZoneInfo('Asia/Seoul')
 TS_RE = re.compile(r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+09:00$')
 REQUIRED = ['robot_id', 'boot_id', 'seq', 'ts', 'mode', 'event_id', 'map_id', 'pose', 'room',
-            'nav_state', 'battery', 'person', 'modules', 'command_result', 'docked']   # docked: interface G절 새 필드 (12/14)
+            'nav_state', 'battery', 'person', 'modules', 'command_result', 'docked', 'medication']
 
 
 def build(hb, **kw):
@@ -114,3 +114,29 @@ def test_docked_field():
     hb = HeartbeatBuilder('tb3-01', 'home-01')
     assert build(hb)['docked'] is False
     assert hb.build(mode='idle', pose=(0.0, 0.0, 0.0), room='living', nav_state='idle', docked=True)['docked'] is True
+
+
+def test_medication_field_persists_until_next_delivery():
+    """interface G절: medication 은 배달 전 null, 시작 뒤 마지막 {command_id, state} 를 다음 배달까지 유지."""
+    hb = HeartbeatBuilder('tb3-01', 'home-01')
+    assert build(hb)['medication'] is None
+
+    b1 = build(hb, medication={'command_id': 'cmd-010', 'state': 'delivering'})
+    assert b1['medication'] == {'command_id': 'cmd-010', 'state': 'delivering'}
+    # 인자를 생략해도 마지막 값을 그대로 싣는다
+    assert build(hb)['medication'] == {'command_id': 'cmd-010', 'state': 'delivering'}
+
+    b2 = build(hb, medication={'command_id': 'cmd-010', 'state': 'delivered'})
+    assert b2['medication'] == {'command_id': 'cmd-010', 'state': 'delivered'}
+    assert build(hb)['medication'] == {'command_id': 'cmd-010', 'state': 'delivered'}
+
+    # 다음 배달이 시작되면 새 command_id 로 갱신
+    b3 = build(hb, medication={'command_id': 'cmd-011', 'state': 'delivering'})
+    assert b3['medication'] == {'command_id': 'cmd-011', 'state': 'delivering'}
+
+    # 잘못된 형식·상태값 거부
+    with pytest.raises(ValueError):
+        build(hb, medication={'command_id': 'cmd-011', 'state': 'flying'})
+    with pytest.raises(ValueError):
+        build(hb, medication={'command_id': '', 'state': 'delivering'})
+

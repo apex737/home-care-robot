@@ -36,6 +36,18 @@ tb3_robot:
     dock_side_deg: [45.0, 100.0]           # 가이드·홈 안에서 좌우 거리를 잴 라이다 방향
     dock_center_zone: 0.40                 # 좌우 거리가 둘 다 이 안이면 라이다로 가운데 맞춤 (AMCL 이 5~10cm 어긋나 입구 여유 5.7cm 초과, 12/14 시뮬)
     dock_retry_sec: 30.0                   # 독 가기·진입 실패 뒤 다시 시도까지
+    # ---- 복약 배달 (tb3_core/medication.py MedicationConfig, 할머니 자리는 rooms 파일 med_spot)
+    med_approach_dist: 0.7                 # 할머니 자리에서 정차할 거리 (m)
+    med_max_approach_tries: 3              # 접근점 후보 최대 시도 수 (모두 실패 시 aborted)
+    med_settle_sec: 1.5                    # 도착·회전 정지 후 흔들린 영상 판단 보류 (s)
+    med_look_sec: 4.0                      # 한 자리에서 사람을 찾는 시간 (s)
+    med_found_frames: 3                    # 사람 확인 연속 검출 tick 수
+    med_person_conf: 0.55                   # 사람 검출 최소 확신도
+    med_spin_speed: 0.5                    # 미발견 시 제자리 360° 탐색 각속도 (rad/s)
+    med_spin_timeout_factor: 1.6           # 2π / med_spin_speed × 이 값 경과 시 회전 종료
+    med_wait_sec: 15.0                     # 음성 안내(delivered) 뒤 약을 꺼내 가길 기다리는 시간 (s)
+    med_voice_text: '약 드실 시간입니다'    # 사람 확인 시 재생할 안내 문구
+    speech_topic: /tb3/speech              # 음성 안내 문자열 발행 토픽 (음성 재생 모듈 연결 전 로그·토픽)
 
     battery_topic: /battery_state          # 실물 turtlebot3_node 가 OpenCR 전압 측정값으로 발행. 시뮬엔 없음 → battery null
     battery_empty_v: 11.0                  # percentage 가 비어 오면 전압을 이 범위로 환산 (3S LiPo)

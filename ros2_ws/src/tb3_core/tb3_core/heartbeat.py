@@ -18,9 +18,11 @@ MODES = ('patrol', 'emergency', 'charging', 'idle', 'error')
 NAV_STATES = ('idle', 'moving', 'arrived', 'failed')
 MODULE_NAMES = ('camera', 'navigation', 'pose_detection', 'microphone', 'speaker')
 MODULE_STATES = ('ok', 'error', 'unknown')
+MEDICATION_STATES = ('delivering', 'delivered', 'person_not_seen', 'aborted')
 
 COMPLETED = 'completed'
 FAILED = 'failed'
+_KEEP = object()
 
 
 def now_iso(tz):
@@ -49,13 +51,22 @@ class HeartbeatBuilder:
         # 프로세스가 시작될 때마다 새 boot_id → 서버는 '재시작'을 알고 seq 를 새로 센다
         self.boot_id = boot_id or uuid.uuid4().hex[:8]
         self.seq = 0
+        self.medication = None
 
     def build(self, mode, pose, room, nav_state, battery=None, person=None, modules=None,
-              event_id=None, command_result=None, docked=False):
+              event_id=None, command_result=None, docked=False, medication=_KEEP):
         if mode not in MODES:
             raise ValueError(f'mode={mode}')
         if nav_state not in NAV_STATES:
             raise ValueError(f'nav_state={nav_state}')
+        if medication is not _KEEP:
+            if medication is not None:
+                if (not isinstance(medication, dict)
+                        or not medication.get('command_id')
+                        or medication.get('state') not in MEDICATION_STATES):
+                    raise ValueError(f'medication={medication}')
+                medication = {'command_id': str(medication['command_id']), 'state': medication['state']}
+            self.medication = medication
         self.seq += 1
         mods = {m: 'unknown' for m in MODULE_NAMES}
         mods.update(modules or {})
@@ -78,6 +89,8 @@ class HeartbeatBuilder:
             'command_result': command_result,
             # interface G절 (12/14 새 필드): 독에 정차함. 서버가 이 값을 보고 Dobot 적재를 지시
             'docked': bool(docked),
+            # interface G절 복약 배달 상태: 부팅 뒤 배달 전 null, 이후 마지막 값을 다음 배달까지 유지
+            'medication': dict(self.medication) if self.medication is not None else None,
         }
 
 

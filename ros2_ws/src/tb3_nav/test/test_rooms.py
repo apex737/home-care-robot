@@ -67,3 +67,12 @@ def test_no_photo_rooms():
     assert r.room_of(0.5, 0.5) in r.no_photo
     assert RoomMap({}).no_photo == set()
     assert RoomMap.load(ROOMS_YAML).no_photo == {'bathroom'}
+
+
+def test_med_spot(rooms):
+    assert rooms.med_spot == (-0.6, 0.6)
+    assert rooms.room_of(*rooms.med_spot) == 'living'
+    assert RoomMap({}).med_spot is None
+    with pytest.raises(ValueError):
+        RoomMap({'med_spot': [-0.6]})
+

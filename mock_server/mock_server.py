@@ -46,6 +46,7 @@ HB_FIELDS = ['robot_id', 'boot_id', 'seq', 'ts', 'mode', 'event_id', 'map_id', '
              'nav_state', 'battery', 'person', 'modules', 'command_result']
 MODES = {'patrol', 'emergency', 'charging', 'idle', 'error'}
 NAV_STATES = {'idle', 'moving', 'arrived', 'failed'}
+MED_STATES = {'delivering', 'delivered', 'person_not_seen', 'aborted'}
 
 
 def now():
@@ -62,6 +63,8 @@ class State:
         self.commands = []       # 대기 명령 [{command_id, command, event_id, expires_at, parameters, state}]
         self.cmd_seq = 0
         self.last_hb = None
+        self.last_docked = None
+        self.last_med = None     # 마지막 (command_id, state) 조합 — 바뀔 때만 로그 출력 (interface G절)
         self.events = 0
         self.captures = 0
         self.event_log = []      # 받은 이벤트 (중복 제외)
@@ -156,6 +159,12 @@ def validate_hb(b):
         errs.append(f'ts 형식: {b.get("ts")}')
     if (b.get('pose') is None) != (b.get('room') is None) and b.get('pose') is None:
         errs.append('pose 가 null 인데 room 이 있음')
+    if 'docked' in b and not isinstance(b.get('docked'), bool):
+        errs.append(f'docked={b.get("docked")}')
+    med = b.get('medication')
+    if med is not None:
+        if not isinstance(med, dict) or not med.get('command_id') or med.get('state') not in MED_STATES:
+            errs.append(f'medication={med}')
     return errs
 
 
@@ -321,8 +330,20 @@ def handle_heartbeat(b):
                     S.intervals.append(t - S.last_rx)
                 st['last_seq'] = seq
             st['count'] += 1
+        docked = b.get('docked')
+        med = b.get('medication')
+        med_key = (med.get('command_id'), med.get('state')) if isinstance(med, dict) else None
+        state_changed = False
         if not note.startswith(' [오래된'):
             S.last_hb = b
+            if docked != S.last_docked:
+                S.last_docked = docked
+                state_changed = True
+            if med_key != S.last_med:
+                S.last_med = med_key
+                state_changed = True
+                if med_key is not None:
+                    log(f'복약 상태 변경: {med_key[0]} → {med_key[1]}')
         if S.link != 'ok':
             if S.link in ('checking', 'lost'):
                 log(f'연결 복구 (끊김 {t - S.last_rx:.1f}s)')
@@ -354,8 +375,10 @@ def handle_heartbeat(b):
 
     p = b.get('pose')
     pose = 'null' if p is None else f'({p["x"]:.2f},{p["y"]:.2f})'
-    if ARGS.quiet == 0 or note or b['seq'] % ARGS.quiet == 0 or resp.get('command') != 'none':
+    med_str = 'null' if med_key is None else f'{med_key[0]}:{med_key[1]}'
+    if ARGS.quiet == 0 or note or state_changed or b['seq'] % ARGS.quiet == 0 or resp.get('command') != 'none':
         log(f'HB {b["robot_id"]} seq={seq} {b["mode"]}/{b["nav_state"]} room={b["room"]} pose={pose} '
+            f'docked={docked} med={med_str} '
             f'bat={b["battery"]} cam={b["modules"].get("camera")} nav={b["modules"].get("navigation")}'
             f'{" cr=" + json.dumps(cr) if cr else ""}{note}'
             f'{" → " + resp["command"] if resp["command"] != "none" else ""}')
@@ -383,9 +406,12 @@ def add_command(req):
 def status():
     with S.lock:
         iv = sorted(S.intervals)
+        hb = S.last_hb or {}
         return {
             'link': S.link,
             'since_last_rx_sec': None if S.last_rx is None else round(time.monotonic() - S.last_rx, 1),
+            'docked': hb.get('docked'),
+            'medication': hb.get('medication'),
             'boots': S.boots,
             'interval_sec': None if not iv else {
                 'n': len(iv), 'mean': round(sum(iv) / len(iv), 3), 'p50': round(iv[len(iv) // 2], 3),

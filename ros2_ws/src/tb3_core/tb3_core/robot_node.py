@@ -50,6 +50,7 @@ from std_msgs.msg import Bool, Header, String
 from tb3_core.captures import CaptureUploader
 from tb3_core.dock import DockConfig, DockController, align_w, front_min, lateral_offset, sector_min, steer_w, wrap
 from tb3_core.emergency import EmergencyConfig, EmergencyFlow, PhotoConfig, PhotoSession
+from tb3_core.medication import MedicationConfig, MedicationFlow
 from tb3_core.events import EventIdGen, EventSender, Incident
 from tb3_core.outbox import Outbox
 from tb3_core.geometry import GroundProjector, approach_candidates, disc_points, point_toward, side_views
@@ -72,6 +73,11 @@ CAMERA_TYPES = {'camera_info': CameraInfo, 'compressed': CompressedImage, 'raw':
 def _dock_param(name):
     """DockConfig 필드 → ROS 파라미터 이름 (dock_ 접두어, dock_timeout 은 그대로)."""
     return name if name.startswith('dock_') else 'dock_' + name
+
+
+def _med_param(name):
+    """MedicationConfig 필드 → ROS 파라미터 이름 (med_ 접두어)."""
+    return name if name.startswith('med_') else 'med_' + name
 
 
 class RobotNode(Node):
@@ -111,6 +117,9 @@ class RobotNode(Node):
         p('dock_side_deg', [45.0, 100.0])  # 좌우 거리를 잴 라이다 방향 범위 (정면 0°, 왼쪽 +, 오른쪽은 부호 반대)
         p('dock_center_zone', 0.40)        # 좌우 라이다 거리가 둘 다 이 안이면 가이드·홈 안 → 그때부터 라이다로 가운데 맞춤(유지)
                                            #   (AMCL 이 시뮬에서 5~10cm 어긋나 입구 여유 5.7cm 를 넘음, 12/14)
+        for f in fields(MedicationConfig):  # med_<이름>: 복약 배달 판단값 (tb3_core/medication.py MedicationConfig 기본값)
+            p(_med_param(f.name), getattr(MedicationConfig, f.name))
+        p('speech_topic', '/tb3/speech')   # 복약 안내 음성 문자열 발행 토픽 (음성 재생 모듈 연결 전)
         p('battery_topic', '/battery_state')
         p('battery_empty_v', 11.0)            # percentage 가 없을 때 전압 환산: 3S LiPo 11.1V 기준
         p('battery_full_v', 12.6)
@@ -214,6 +223,7 @@ class RobotNode(Node):
         self.check_rooms = list(g('check_rooms'))
         self.cmds = CommandTracker(handlers={'simulate_mmwave': self._cmd_simulate_mmwave,
                                              'check_resident': self._cmd_check_resident,
+                                             'deliver_medication': self._cmd_deliver_medication,
                                              'end_emergency': self._cmd_end_emergency},
                                    guard=self._command_guard, tz=g('timezone'), logger=self.get_logger().info)
         token = os.environ.get('TB3_SERVER_TOKEN', g('token'))
@@ -309,6 +319,7 @@ class RobotNode(Node):
                              reliability=ReliabilityPolicy.RELIABLE)
         self.light_pub = self.create_publisher(Bool, g('light_topic'), latched)
         self.rec_led_pub = self.create_publisher(Bool, g('rec_led_topic'), latched)
+        self.speech_pub = self.create_publisher(String, g('speech_topic'), 10)
         for pub in (self.light_pub, self.rec_led_pub):
             pub.publish(Bool(data=False))
         self.create_subscription(LaserScan, g('scan_topic'), self._on_scan, qos_profile_sensor_data)
@@ -321,6 +332,7 @@ class RobotNode(Node):
         self._odom_xy = (0.0, 0.0)
         self._odom_yaw = 0.0
         self._dock_yaw = 0.0              # 독 진입·이탈 중 유지할 오도메트리 방향
+        self._has_dock_yaw = False        # align 에서 독 진입 축 오도메트리 방향을 잡았는지
         self.create_subscription(Odometry, g('odom_topic'), self._on_odom, 10)
         self.cmd_pub = self.create_publisher(Twist, g('cmd_vel_topic'), 10)
         self._zero_until = 0.0
@@ -371,6 +383,10 @@ class RobotNode(Node):
         self._dock_t0 = 0.0
         self._dock_retry_at = 0.0
         self._dock_after_leave = None
+        self.mcfg = MedicationConfig(**{f.name: type(getattr(MedicationConfig, f.name))(g(_med_param(f.name)))
+                                        for f in fields(MedicationConfig)})
+        self.med = None                    # 마지막 복약 배달 흐름 (종료 뒤에도 다음 배달 전까지 heartbeat 용으로 보관)
+        self._med_spinning = False
         # 응급 중 재시작이었나 (12/13 결정 10번): 저장된 응급이 있으면 NAV2 가 준비된 뒤 이어 간다
         self.incident_store = IncidentStore(self.outbox, max_resume_sec=g('incident_max_resume_sec'))
         self._resume_plan = self.incident_store.load()
@@ -566,6 +582,8 @@ class RobotNode(Node):
                     self.stuck_count = self.stuck_max - 1      # 한 번 더 끼면 바로 error
                     self.patrol.stats['consecutive_failures'] = 0
                     self._start_recovery(resume=self._resume_patrol_after_error)
+            elif self._med_active():
+                self.mode, self.error_reason = 'idle', None
             elif self.idle_behavior == 'dock':
                 self.mode, self.error_reason = 'idle', None
                 self._go_dock(now)
@@ -593,6 +611,8 @@ class RobotNode(Node):
                 self._path_b()
         elif self.mode == 'emergency':
             self._emergency_tick()
+        elif self._med_active():
+            self._med_tick(now)
         self._publish_person_obstacle()
         self._update_lights()
         self._poll_commands()
@@ -764,6 +784,7 @@ class RobotNode(Node):
             self.dock.start_dock(now)
             # 진입 중 방향 기준은 오도메트리 (AMCL 은 튈 수 있음): 지금 오도메트리 방향 + 남은 맵 yaw 오차
             self.dock_phase, self._dock_yaw, self._dock_center = 'entering', wrap(self._odom_yaw + err), False
+            self._has_dock_yaw = True
             return True
         if ph in ('entering', 'leaving'):
             v, w = self.dock.step(now, self._front(), self._odom_twist[0], self._odom_xy)
@@ -828,7 +849,9 @@ class RobotNode(Node):
         """독 안(진입 중 포함)에서 후진 이탈. 끝나면 after()."""
         self.dock.start_undock(now)
         self.dock_phase, self._dock_after_leave = 'leaving', after
-        self._dock_yaw = self._odom_yaw                      # 후진은 지금 방향 그대로
+        if not self._has_dock_yaw:
+            # 독 안에서 부팅된 경우만 현재 방향 사용. 진입해 정차한 독은 정차 중 시뮬 회전 드리프트로 틀어진 방향 대신 진입 축을 유지
+            self._dock_yaw = self._odom_yaw
 
     def _leave_dock_for_task(self):
         """출동 명령: 독으로 가던 중이면 그만두고, 독 안이면 후진 이탈부터 (그동안 응급 흐름은 쉼)."""
@@ -846,6 +869,73 @@ class RobotNode(Node):
             self._dock_after_leave = None                    # 진입 실패로 나오던 중 → 재시도 대기 대신 출동
         elif ph == 'failed':
             self.dock_phase = None
+
+    # ------------------------------------------------------------------ 복약 배달 (interface G절)
+    def _med_active(self):
+        return self.med is not None and not self.med.done
+
+    def _on_med_undocked(self, med):
+        if med is not self.med or med.done:
+            return
+        med.on_undocked()
+        self.get_logger().info(f'[복약 {med.command_id}] 독 이탈 끝 → 할머니 자리 {self._fmt(med.target)} 접근')
+
+    def _abort_medication(self, reason='emergency'):
+        if self.med is None:
+            return
+        was_active = not self.med.done
+        prev = self.med.state
+        acts = self.med.abort(reason)
+        if self._med_spinning or any(a[0] == 'stop' for a in acts):
+            self._med_spinning = False
+            self.cmd_pub.publish(Twist())
+        if was_active:
+            self.get_logger().warning(f'[복약 {self.med.command_id}] 중단 ({reason}) → state={self.med.state} '
+                                      f'(이전 {prev})')
+
+    def _med_tick(self, now):
+        if not self._med_active():
+            return
+        pose = self.nav.pose()
+        o = self._fresh_obs()
+        before = (self.med.phase, self.med.state)
+        acts = self.med.step(now, nav_state=self.nav.state, obs=o, pose=pose, pick=self._pick)
+        if (self.med.phase, self.med.state) != before:
+            self.get_logger().info(f'[복약 {self.med.command_id}] {before[0]}/{before[1]} → '
+                                   f'{self.med.phase}/{self.med.state}')
+        self._run_med_actions(acts)
+        if self._med_active() and not self.med.spun and self.med.phase in ('looking', 'waiting') and not self._med_spinning:
+            self._face_point(self.med.target, pose)          # 정차 중 시뮬 드리프트로 시야가 벗어나는 것 방지
+
+    def _run_med_actions(self, acts):
+        cid = self.med.command_id if self.med else '?'
+        for a in acts:
+            kind = a[0]
+            if kind == 'go_to':
+                self._med_spinning = False
+                self.get_logger().info(f'[복약 {cid}] 이동 ({a[1]:.2f}, {a[2]:.2f})')
+                self.nav.go_to((a[1], a[2]), yaw=a[3])
+            elif kind == 'spin':
+                if not self._med_spinning:
+                    self.get_logger().info(f'[복약 {cid}] 정면에 사람 안 보임 → 제자리 360° 탐색')
+                self._med_spinning = True
+                t = Twist()
+                t.angular.z = float(a[1])
+                self.cmd_pub.publish(t)
+            elif kind == 'stop':
+                self._med_spinning = False
+                self.cmd_pub.publish(Twist())
+                self._hold_still(0.6)
+            elif kind == 'say':
+                self._med_spinning = False
+                self.speech_pub.publish(String(data=a[1]))
+                self.get_logger().warning(f'[복약 {cid}] 음성 안내: "{a[1]}" → state=delivered 확정, '
+                                          f'{self.med.cfg.wait_sec:.0f}초 대기')
+            elif kind == 'done':
+                self._med_spinning = False
+                self.get_logger().warning(f'[복약 {cid}] 배달 흐름 종료 (state={self.med.state}'
+                                          + (f', reason={self.med.reason}' if self.med.reason else '')
+                                          + ') → 독 복귀')
 
     def _start_recovery(self, resume):
         """이동 취소 → 뒤가 비었으면 후진, 아니면 제자리 회전 (recover_sec) → resume()."""
@@ -1077,6 +1167,7 @@ class RobotNode(Node):
     def _start_emergency(self, source, severity, target, evidence, why, rooms_plan=None):
         t0 = time.monotonic()
         self.patrol.stop()
+        self._abort_medication('emergency')
         self._leave_dock_for_task()
         self.finding, self.sub = None, 'patrolling'
         self.event_id = self.ids.new()
@@ -1398,6 +1489,23 @@ class RobotNode(Node):
                               why=f'명령 {resp.get("command_id")}, 둘러볼 방 {[r for r, _ in plan]}', rooms_plan=plan)
         return COMPLETED, None
 
+    def _cmd_deliver_medication(self, resp):
+        """복약 배달 (interface G절): 독 정차(docked) 상태에서만 접수하고 즉시 completed 를 돌려준다.
+        배달 중 mode 는 idle 유지, 진행·결과는 heartbeat medication 필드로 보고한다."""
+        if not self.docked:
+            return FAILED, 'not_docked'
+        if self.rooms.med_spot is None:
+            return FAILED, 'no_med_spot'
+        if not self.nav._client.server_is_ready():
+            return FAILED, 'nav2_unavailable'
+        cid = resp.get('command_id')
+        self.mode = 'idle'
+        self.med = MedicationFlow(cid, self.rooms.med_spot, cfg=self.mcfg, wait_undock=True)
+        self._med_spinning = False
+        self.get_logger().info(f'[복약 {cid}] 배달 접수 → 독 후진 이탈 후 {self._fmt(self.rooms.med_spot)} 0.7m 앞으로 이동')
+        self._leave_dock(time.monotonic(), after=lambda m=self.med: self._on_med_undocked(m))
+        return COMPLETED, None
+
     def _cmd_end_emergency(self, resp):
         """응급 모드 종료 (Step 7 에서 스트림 정리·재전송 큐 확인 등 보강). 사고 해결과는 별개."""
         if self.mode != 'emergency':
@@ -1461,7 +1569,8 @@ class RobotNode(Node):
         body = self.hb.build(
             mode=self.mode, pose=pose, room=self.rooms.room_of(pose[0], pose[1]) if pose else None,
             nav_state=self.nav.state, battery=self.battery, person=self._person(), modules=self._modules(),
-            event_id=self.event_id, command_result=self.cmds.result_to_report(), docked=self.docked)
+            event_id=self.event_id, command_result=self.cmds.result_to_report(), docked=self.docked,
+            medication=self.med.to_heartbeat() if self.med is not None else None)
         self.sender.submit(body)
         if body['seq'] % 30 == 0:
             s, ps = self.sender.stats, self.patrol.stats
