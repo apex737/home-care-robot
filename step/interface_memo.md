@@ -77,17 +77,38 @@
 | 12 | `emergency_started` evidence `activity=moving` (기존 값) | events | 바닥에 누운 채 움직이는데 60초 동안 못 일어남 → suspected. 예전엔 움직이면 신고하지 않았다 |
 | 16 | VLM 장면 설명 문장 | 이벤트나 필드 미정 | 관제 참고용 상황 설명(확장 기능) |
 
-## G. 컨셉 전환으로 새로 생긴 값 (12/13, 아직 안 보냄, 합의 필요)
-근거는 `step/concept.md`에 있다. 이름은 모두 가칭이다.
+## G. 컨셉 전환으로 새로 생긴 값 (12/13 제안, 12/14 수정, 아직 안 보냄, 합의 필요)
+근거는 `step/concept.md`에 있다. 이름은 모두 가칭이다. 원칙은 기존 필드와 값을 최대한 다시 쓰는 것이다.
+
+**활동 미감지 출동 = 좌표 없는 경로 A**
+`check_resident`를 받으면 로봇이 바로 사고를 연다. 이후 흐름은 경로 A(`simulate_mmwave`)와 같다.
 
 | 값 | 어디에 | 뜻 |
 |---|---|---|
-| 명령 `check_resident` (좌표 없음) | heartbeat 응답 명령 | 활동 미감지 알림 → 로봇이 방을 차례로 탐색 |
-| `person_found` evidence `surface=bed`, `activity=moving/stationary` (기존 필드) | events | 침대에서 발견. 정상 판정 이벤트는 만들지 않고 관제가 판단 |
-| `person_not_found` detail `checked_rooms` | events | 거주자 미발견 + 확인한 방 목록 → 관제가 기존 절차로 |
-| heartbeat `docked` (bool, 새 필드) | heartbeat | 독에 정차함. 서버가 이것을 보고 Dobot 적재를 지시 |
-| 명령 `deliver_medication` | heartbeat 응답 명령 | Dobot 적재 완료 뒤 서버가 보냄 → 로봇이 할머니 자리로 출발 |
-| 이벤트 `medication_reminded` / detail `reason=person_not_seen` | events | 복약 알림 전달함 / 사람 미확인으로 전달 못 함 (응급 아님) |
+| 명령 `check_resident` (parameters 없음) | heartbeat 응답 명령 | 활동 미감지 알림 → 출동. `command_result`는 즉시 `completed`. 응급 중이면 `failed`(`busy_emergency`) |
+| `emergency_started` `source=activity_alarm`(새 값), `severity=suspected`, `abnormal_type=unresponsive`(기존 값), `target=null`, `evidence=null` | events | 출동 시작 = 사고 시작. 실시간 영상·녹화 LED도 이때 켠다(경로 A와 같음) |
+| 바닥에서 발견: `person_found` → `assessment_updated`(suspected → emergency) | events | 기존 B2 격상 규칙 그대로 |
+| 침대에서 발견: `person_found` evidence `surface=furniture`(A4 기존 값), `activity=moving/stationary`, `room=bedroom` | events | 정상 판정 이벤트는 없다. suspected로 두고 관제가 판단해 `end_emergency`로 닫는다. **추가 각도 사진은 찍지 않는다**(자는 사람 둘레를 돌지 않음) |
+| 미발견: `person_not_found` detail `{"checked_rooms": ["living", "bedroom"]}` | events | A10(detail null)의 예외. 관제가 전화·보호자·방문 절차를 밟은 뒤 닫는다 |
+
+- 로봇 재시작: 목표 좌표가 없는 사고라 기존 규칙대로 `emergency_ended`(`robot_restarted_stale`)로 닫힌다. 관제가 필요하면 `check_resident`를 다시 보낸다.
+
+**독과 복약**
+
+| 값 | 어디에 | 뜻 |
+|---|---|---|
+| heartbeat `docked` (bool, 새 필드) | heartbeat | 독에 정차함. 서버가 이 값을 보고 Dobot 적재를 지시 |
+| 명령 `deliver_medication` | heartbeat 응답 명령 | Dobot 적재 완료 뒤 서버가 보냄. `command_result`는 접수 즉시: `completed` / `failed`(`not_docked`, `busy_emergency`) |
+| heartbeat `medication` (새 필드) | heartbeat | `null`(부팅 뒤 배달 전) 또는 `{"command_id": "...", "state": ...}`. 마지막 값을 다음 배달까지 계속 싣는다 |
+
+`medication.state`
+- `delivering`: 접수 ~ 할머니 자리에서 음성 재생 전
+- `delivered`: 사람을 확인하고 **음성 알림을 재생한 시점**에 확정한다. 그 뒤 15초 대기와 독 복귀 중에 응급이 생겨도 덮어쓰지 않는다
+- `person_not_seen`: 도착 뒤 360° 둘러봐도 사람이 없음 → 알림 못 하고 복귀(응급 아님)
+- `aborted`: `delivering` 도중(전달 전)에 응급 인터럽트나 주행 실패가 났을 때만
+
+- 배달은 40~60초 걸린다. 그래서 `command_result`를 끝까지 미루지 않는다. 미루면 그동안 명령 칸이 막히고 만료 처리와도 충돌한다. 배달 결과는 위 `medication` 필드로 보낸다. events는 계속 "사고 단위"로만 쓴다.
+- 서버는 `(command_id, state)` 조합이 바뀔 때만 화면 로그·알림에 반영한다(값이 heartbeat마다 반복되므로).
 
 ## D. 영상 송출 방식 (참고)
 
