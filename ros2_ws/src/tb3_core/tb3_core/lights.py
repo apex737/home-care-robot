@@ -17,6 +17,18 @@ def is_night(hour, start_hour=22, end_hour=6):
     return hour >= start_hour or hour < end_hour
 
 
+def dispatch_clip_for(source, allowed_sources=('simulation', 'activity_alarm'), clip='dispatch_notice', *, resumed=False):
+    """응급 시작 시 발행할 출동 음성 고지 클립 키 (interface H절).
+
+    경로 A(simulation)·활동 미감지(activity_alarm) 등 설정된 출동 source 일 때만 클립 키를 돌려주고,
+    순찰 중 발견(robot_camera)이나 재시작 복구(resumed=True)에서는 None 을 돌려준다.
+    """
+    c = (clip or '').strip()
+    if resumed or not c or source not in (allowed_sources or ()):
+        return None
+    return c
+
+
 class Lights:
     """원하는 상태를 계산하고, 바뀐 것만 돌려준다 (노드가 토픽으로 낸다)."""
 

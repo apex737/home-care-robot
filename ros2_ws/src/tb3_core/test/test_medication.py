@@ -90,7 +90,7 @@ def test_normal_delivery_wait_15s_then_done():
     # 1.6s, 1.8s, 2.0s 연속 found_frames(3 tick) 검출 → say + delivered + 15초 대기 진입
     a_found = sim.run(0.6, obs=person)
     assert [x[0] for x in a_found] == ['say']
-    assert a_found[0][1] == f.cfg.voice_text
+    assert a_found[0][1] == f.cfg.voice_clip == 'med_reminder'
     assert f.state == 'delivered'
     assert f.phase == 'waiting'
     assert not f.done

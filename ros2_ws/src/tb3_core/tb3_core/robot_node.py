@@ -62,7 +62,7 @@ from tb3_core.patrol import Patrol
 from tb3_core.policy import Finding, PolicyConfig, decide
 from tb3_core.spots import UNCERTAIN_DISMISS, SpotMemory
 from tb3_core.incident_store import IncidentStore
-from tb3_core.lights import Lights, is_night
+from tb3_core.lights import Lights, dispatch_clip_for, is_night
 from tb3_nav.go_to import ARRIVED, GoTo
 from tb3_nav.go_to import FAILED as NAV_FAILED
 from tb3_nav.rooms import RoomMap
@@ -119,7 +119,9 @@ class RobotNode(Node):
                                            #   (AMCL 이 시뮬에서 5~10cm 어긋나 입구 여유 5.7cm 를 넘음, 12/14)
         for f in fields(MedicationConfig):  # med_<이름>: 복약 배달 판단값 (tb3_core/medication.py MedicationConfig 기본값)
             p(_med_param(f.name), getattr(MedicationConfig, f.name))
-        p('speech_topic', '/tb3/speech')   # 복약 안내 음성 문자열 발행 토픽 (음성 재생 모듈 연결 전)
+        p('speech_topic', '/tb3/speech')   # 음성 클립 키 발행 토픽 (Pi 의 tb3_pi speech_node 가 재생)
+        p('dispatch_notice_sources', ['simulation', 'activity_alarm'])   # 이 source 로 응급 출동할 때 출동 음성 고지 발행
+        p('dispatch_notice_clip', 'dispatch_notice')                     # 출동 음성 고지 클립 키 (interface H절)
         p('battery_topic', '/battery_state')
         p('battery_empty_v', 11.0)            # percentage 가 없을 때 전압 환산: 3S LiPo 11.1V 기준
         p('battery_full_v', 12.6)
@@ -320,6 +322,8 @@ class RobotNode(Node):
         self.light_pub = self.create_publisher(Bool, g('light_topic'), latched)
         self.rec_led_pub = self.create_publisher(Bool, g('rec_led_topic'), latched)
         self.speech_pub = self.create_publisher(String, g('speech_topic'), 10)
+        self.dispatch_notice_sources = tuple(g('dispatch_notice_sources') or ())
+        self.dispatch_notice_clip = str(g('dispatch_notice_clip') or '').strip()
         for pub in (self.light_pub, self.rec_led_pub):
             pub.publish(Bool(data=False))
         self.create_subscription(LaserScan, g('scan_topic'), self._on_scan, qos_profile_sensor_data)
@@ -929,7 +933,7 @@ class RobotNode(Node):
             elif kind == 'say':
                 self._med_spinning = False
                 self.speech_pub.publish(String(data=a[1]))
-                self.get_logger().warning(f'[복약 {cid}] 음성 안내: "{a[1]}" → state=delivered 확정, '
+                self.get_logger().warning(f'[복약 {cid}] 음성 클립 발행: {a[1]} → state=delivered 확정, '
                                           f'{self.med.cfg.wait_sec:.0f}초 대기')
             elif kind == 'done':
                 self._med_spinning = False
@@ -1192,6 +1196,10 @@ class RobotNode(Node):
         self.photo, self.capture_seq, self._spinning = None, 0, False
         self.photo_done, self._incident_started = False, time.time()
         self._save_incident()
+        clip = dispatch_clip_for(source, self.dispatch_notice_sources, self.dispatch_notice_clip)
+        if clip:
+            self.speech_pub.publish(String(data=clip))
+            self.get_logger().info(f'[응급 {self.event_id}] 출동 음성 고지 클립 발행: {clip} (source={source})')
         self.get_logger().warning(f'*** 응급 시작 {self.event_id} source={source} severity={severity} '
                                   f'target={self._fmt(target)} ({why}) — 이벤트 대기열까지 '
                                   f'{(time.monotonic() - t0) * 1000:.0f}ms')

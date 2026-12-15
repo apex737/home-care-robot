@@ -37,7 +37,7 @@ case "$1" in
     (cd ~/ros2_ws && colcon build --symlink-install 2>&1 | tail -1)
     G=${DEMO_GUI:-true}
     # event_ids.json 은 지우지 않는다: 번호가 계속 올라가야 관제(Mock)에 남은 예전 사고와 안 겹침
-    rm -f $S/ros_logs/{sim,nav,vision,mock,robot,view,mtx}.log ~/.tb3/outbox.db*
+    rm -f $S/ros_logs/{sim,nav,vision,mock,robot,pi,view,mtx}.log ~/.tb3/outbox.db*
     $B start sim ros2 launch tb3_home sim_home.launch.py gui:=$G
     for i in $(seq 1 70); do grep -qE "Spawn status|Spawn service failed" $S/ros_logs/sim.log 2>/dev/null && break; sleep 2; done
     sleep 3
@@ -56,6 +56,7 @@ case "$1" in
     OV=$HERE/sim_overrides.yaml
     [ "${DEMO_IDLE:-patrol}" = dock ] && OV=$HERE/sim_overrides_dock.yaml
     $B start robot ros2 launch tb3_core robot.launch.py extra_params:=$OV
+    $B start pi ros2 launch tb3_pi pi_io.launch.py backend:=log
     echo "준비 완료: Gazebo · RViz · 판정 화면(rqt_image_view) · MediaMTX. 로봇이 거실↔침실 순찰을 시작합니다."
     ;;
   scenario) python3 -u $HERE/demo_scenario.py ${2:-1,2B,2A} ;;
@@ -68,6 +69,6 @@ case "$1" in
   mmwave) curl -s -X POST $MOCK/mock/command -d "{\"command\":\"simulate_mmwave\",\"parameters\":{\"x\":${2:-1.5},\"y\":${3:-0.0}},\"ttl\":30}"; echo ;;
   end)    curl -s -X POST $MOCK/mock/command -d '{"command":"end_emergency","event_id":"current","ttl":30}'; echo ;;
   log)    tail -n 30 -f $S/ros_logs/robot.log | grep --line-buffered -E "경로|정책|응급|명령|순찰" | sed -u 's/.*\[tb3_robot\]: //' ;;
-  down)   for n in robot mock mtx view vision nav sim; do $B stop $n >/dev/null 2>&1; done; bash $HERE/../killgz.sh | tail -1 ;;
+  down)   for n in pi robot mock mtx view vision nav sim; do $B stop $n >/dev/null 2>&1; done; bash $HERE/../killgz.sh | tail -1 ;;
   *)      sed -n '2,15p' "$0" ;;
 esac

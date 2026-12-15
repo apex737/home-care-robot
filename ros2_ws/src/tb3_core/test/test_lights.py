@@ -1,5 +1,5 @@
 from tb3_core.emergency import EmergencyConfig, EmergencyFlow
-from tb3_core.lights import Lights, is_night
+from tb3_core.lights import Lights, dispatch_clip_for, is_night
 
 
 def test_is_night_wraps_midnight():
@@ -61,3 +61,14 @@ def test_rec_led_follows_sending():
     assert L.update(emergency=True, source='activity_alarm', night=False, dark=False, sending=False) == []
     assert L.update(emergency=True, source='activity_alarm', night=False, dark=False, sending=True) == [('rec', True)]
     assert L.update(emergency=False, source=None, night=False, dark=False, sending=False) == [('rec', False)]
+
+
+def test_dispatch_clip_for_sources_and_resume():
+    """출동 음성 고지는 경로 A(simulation)·활동 미감지(activity_alarm) 최초 출동 때만 내고 경로 B·재시작 복구는 제외한다."""
+    sources = ('simulation', 'activity_alarm')
+    assert dispatch_clip_for('simulation', sources, 'dispatch_notice') == 'dispatch_notice'
+    assert dispatch_clip_for('activity_alarm', sources, 'dispatch_notice') == 'dispatch_notice'
+    assert dispatch_clip_for('robot_camera', sources, 'dispatch_notice') is None
+    assert dispatch_clip_for('simulation', sources, 'dispatch_notice', resumed=True) is None
+    assert dispatch_clip_for('simulation', (), 'dispatch_notice') is None
+    assert dispatch_clip_for('simulation', sources, '') is None

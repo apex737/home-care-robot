@@ -46,8 +46,10 @@ tb3_robot:
     med_spin_speed: 0.5                    # 미발견 시 제자리 360° 탐색 각속도 (rad/s)
     med_spin_timeout_factor: 1.6           # 2π / med_spin_speed × 이 값 경과 시 회전 종료
     med_wait_sec: 15.0                     # 음성 안내(delivered) 뒤 약을 꺼내 가길 기다리는 시간 (s)
-    med_voice_text: '약 드실 시간입니다'    # 사람 확인 시 재생할 안내 문구
-    speech_topic: /tb3/speech              # 음성 안내 문자열 발행 토픽 (음성 재생 모듈 연결 전 로그·토픽)
+    med_voice_clip: med_reminder           # 사람 확인 시 발행할 복약 알림 클립 키 (tb3_pi pi_io.yaml)
+    speech_topic: /tb3/speech              # 음성 클립 키 발행 토픽 (Pi 의 tb3_pi speech_node 가 재생)
+    dispatch_notice_sources: [simulation, activity_alarm]   # 출동 음성 고지를 낼 응급 source 목록 (경로 B·재시작 복구 제외)
+    dispatch_notice_clip: dispatch_notice                   # 출동 음성 고지 클립 키 (interface H절)
 
     battery_topic: /battery_state          # 실물 turtlebot3_node 가 OpenCR 전압 측정값으로 발행. 시뮬엔 없음 → battery null
     battery_empty_v: 11.0                  # percentage 가 비어 오면 전압을 이 범위로 환산 (3S LiPo)

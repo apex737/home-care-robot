@@ -25,6 +25,11 @@
 - [x] `capture_done` 이벤트 전송
 - [x] 얼굴이 안 보이는 자세(엎드림 등)에서의 처리 결정 후 기록
 - [ ] (12/21 HW) Pi 카메라(OV5647, 고정 초점) 0.7m 초점 확인: 마네킹 0.7m에서 선명도(Laplacian 분산) 측정, 흐리면 렌즈를 돌려 0.7m에 맞춤. 조명이 어두우면 노이즈가 커지니 데모 조명도 함께 점검
+- [ ] (12/21 HW) Pi4 USB 스피커 · 녹화 LED(`tb3_pi`) 실물 점검 (코드 작성 없이 확인만):
+  - 설치: `sudo apt install alsa-utils python3-libgpiod` → `tb3_pi`를 Pi의 `~/turtlebot3_ws/src`에 복사해 `colcon build --packages-select tb3_pi`
+  - 스피커: `aplay -l`로 USB 카드 번호를 찾아 `config/pi_io.yaml` `audio_device`에 기입(`plughw:N,0`) → `aplay -D plughw:N,0 med_reminder.wav` 청취 및 `alsamixer` 음량 조절, `audio` 그룹 권한 확인
+  - 녹화 LED 배선 및 점검: **GPIO18(물리 핀 12) → 330Ω 저항 → 빨간 LED 긴 다리(+), 짧은 다리(-) → GND(물리 핀 14)** (단일 LED라 MOSFET 불필요). `ls -l /dev/gpiochip0` 권한 확인(안 되면 `gpio`·`dialout` 그룹 또는 udev 규칙), `ros2 topic pub --once --qos-durability transient_local /tb3/rec_led std_msgs/Bool "{data: true}"` 점등 확인
+  - 실행 및 녹음본 교체: bringup 옆에서 `ros2 launch tb3_pi pi_io.launch.py`(노트북 `robot_node`와 같은 `ROS_DOMAIN_ID`), 실제 녹음본(22050Hz mono 16bit WAV)은 같은 파일 이름으로 `sounds/` 덮어쓰기
 
 ## 참고: captures meta
 `event_id`, `capture_id`(UUID), `robot_id`, `ts`, `seq`, `total`(촬영 중 null), `pose`, `room`, `detection {detected, confidence, bbox [x1,y1,x2,y2]}`
@@ -59,6 +64,7 @@
 | 12/13 | **필수 결정 3가지 구현**: ① `policy.final_call` — 다시 보기를 다 쓰고도 결론이 안 나면(놓침·관찰 시간 초과·누움 아님 지속) 바닥 누움 확정 시점 합계 `suspect_lying_sec`(10초) 이상 또는 약한 후보(0.30)가 서로 다른 시점 `cand_views_min`(2)곳에서 각 1초 이상 → suspected 신고, 아니면 dismiss (서 있음·누워도 되는 구역·움직임은 그대로 dismiss). ② `PhotoSession` — 시점 바꾸기 최대 2곳(`photo_extra_max` 3→2)·60초, emergency + 얼굴 사진 있으면 안 움직임, 끝나면 얼굴 보인 자리 우선·conf 최고 자리로 복귀. ③ `EmergencyFlow` — 사람 확인 뒤 바닥 누움 확정 + 정지 + 로봇 정지 10초 → 'upgrade' → 노드가 severity suspected 일 때만 `assessment_updated`(severity=emergency). 단위 테스트 69. Gazebo: Step 6 B6·A6·AN 통과(A6 격상 확인, 응급 시작 후 약 98초), Step 5 B1·B4·B2·A 통과, B3 는 단독 재시험 통과 | B3 첫 실행 실패 원인 = 장면 A 종료 뒤 300초 무시 구역(목표 (1.5, 0) ↔ 마네킹 (1.85, −0.45) 0.57m < 반경 0.6m) → Step 5 기본 장면 순서를 A 맨 끝으로. 경로 A 의 person_found evidence 는 도착 순간 자세가 애매하면 posture unknown (격상 때 lying 으로 다시 보냄) |
 | 12/13 | 설계 결정 3·4번 구현: 어두움 = 관찰 불가(`too_dark`), 경로 A 야간 조명(`/tb3/light`), 미발견 이유 `too_dark`, 촬영 LED(`/tb3/rec_led`), 사진 금지 방 `privacy_zone`. 시뮬 밤(`tools/sim/night`) N1 조명 켜고 발견·N2 조명 없이 `too_dark` 통과 | 디지털로 어둡게 한 영상은 YOLO가 그대로 잡아 임계값 근거가 못 됨 → 웹캠 실측 도구 `tools/testset/dark_sweep.py` |
 | 12/14 | **영상 송출 시작 시점 변경(interface H절, 사생활 송출 규칙)**: 출동(`emergency_started`) 때가 아니라 바닥 `person_found`(경로 A는 `arrived`, 격상 때도) 때 켜고 그 이벤트 detail에 `stream_id`. 가구 위·누워도 되는 구역·사진 금지 방에서 발견하면 송출 안 함. 녹화 LED는 송출 중에만(`Lights.update(sending=)`). 재시작 이어 가기는 송출 중이었을 때만 다시 켬. WSL에 `install_stream_tools.sh`로 ffmpeg·MediaMTX 설치 → 시뮬 5장면 통과, 실제 MediaMTX 송출 확인 `step/data/privacy_stream_sim.txt`. 단위 시험 110개 | 이전 시뮬은 ffmpeg가 없어 송출 자체를 시험하지 못했음 |
+| 12/15 | **음성 재생·녹화 LED(`tb3_pi`) 및 출동 음성 고지(interface H절)**: 경량 패키지 `tb3_pi`(`rclpy`·`std_msgs`만 의존) 추가 — `speech.py`·`speech_node.py`(`/tb3/speech` 클립 키 → WAV 경로 해석, `aplay`/`log` 비차단 최신 우선 재생, 실패 시 경고 1회 후 계속), `led.py`·`led_node.py`(`/tb3/rec_led` transient_local+reliable 구독 → `python3-libgpiod` v1/`log` 폴백, 시작·종료 시 강제 소등, active_low 지원), `tools/make_placeholder_sounds.py`(22050Hz mono 16bit 1초 자리표시 WAV 2종). `tb3_core`: 복약 음성을 클립 키(`med_voice_clip: med_reminder`)로 전환하고 `_start_emergency`에서 `dispatch_notice_sources`(`[simulation, activity_alarm]`) 출동 시 `dispatch_notice` 발행(경로 B·재시작 복구는 미발행). 시뮬 `demo.sh`에 `pi_io.launch.py backend:=log` 연동, `dock,med`(`med_reminder` 1회) + `1,2B,2A,check`(2B 미발행, 2A `dispatch_notice` 1회 및 `rec_led` True→False) 모두 통과 `step/data/speech_led_{med,reg}_sim.txt`. 단위 시험 tb3_core 142·tb3_pi 9 | `demo_scenario.py` 종료 시 `rclpy.spin` 보조 스레드가 살아 있는 채 `destroy_node`를 먼저 부르면 C++ 종료 예외가 나던 점 → `try_shutdown` → `join` → `destroy_node` 순서로 정리. 실물 USB 스피커·GPIO18 점검은 12/21 HW 할 일로 이관 |
 
 ## 결과 보고
 

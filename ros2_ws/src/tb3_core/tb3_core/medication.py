@@ -4,7 +4,7 @@
     (독 이탈) ──▶ 할머니 자리 0.7m 앞 접근점 이동(approaching)
                     ├── 주행 후보 모두 실패 ──▶ state='aborted', ('done',)
                     └── 도착(arrived) ──▶ 사람 확인(looking)
-                                            ├── 사람 확인 ──▶ ('say', 문구), state='delivered'
+                                            ├── 사람 확인 ──▶ ('say', 클립키), state='delivered'
                                             │                  ──▶ 15초 대기(waiting) ──▶ ('done',)
                                             └── 미발견 ──▶ 제자리 360° 1회(spinning)
                                                             ├── 회전 중 발견 ──▶ ('stop',), looking
@@ -18,7 +18,7 @@
     ('go_to', x, y, yaw)   NAV2 로 접근점 이동
     ('spin', w)            제자리 회전 (cmd_vel angular.z = w)
     ('stop',)              회전 정지
-    ('say', text)          복약 음성 알림 재생 (현재는 로그·토픽)
+    ('say', clip)          복약 음성 클립 키 발행 (Pi 의 tb3_pi speech_node 가 WAV 재생)
     ('done',)              배달 흐름 종료 (노드는 mode=idle 유지 → _go_dock 으로 독 복귀)
 """
 from __future__ import annotations
@@ -49,7 +49,7 @@ class MedicationConfig:
     spin_speed: float = 0.5            # 미발견 시 제자리 360° 탐색 각속도 (rad/s)
     spin_timeout_factor: float = 1.6   # 2π / spin_speed × 이 값 경과 시 회전 종료로 간주
     wait_sec: float = 15.0             # 음성 전달(delivered) 뒤 약을 꺼내 가길 기다리는 시간 (s)
-    voice_text: str = '약 드실 시간입니다'  # 사람 확인 시 재생할 안내 문구
+    voice_clip: str = 'med_reminder'   # 사람 확인 시 /tb3/speech 로 발행할 음성 클립 키
 
 
 class MedicationFlow:
@@ -153,7 +153,7 @@ class MedicationFlow:
                 self.state = 'delivered'
                 self.phase = 'waiting'
                 self.wait_start = now
-                acts.append(('say', c.voice_text))
+                acts.append(('say', c.voice_clip))
                 return acts
             if _at_least(now - self.look_start, c.settle_sec + c.look_sec):
                 if not self.spun:
