@@ -1,0 +1,29 @@
+# 비밀값
+.env
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Gradle / 빌드
+**/build/
+**/.gradle/
+
+# 서버 런타임 데이터(사진 저장소)
+server/data/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Node
+node_modules/
+dist/
+
+# 관제 화면 빌드 결과 (web 에서 npm run build 로 만듦)
+server/src/main/resources/static/
+
+# 약품 제어기 측정 사진
+medication/controller/tools/logs/

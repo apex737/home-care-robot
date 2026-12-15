@@ -1,0 +1,23 @@
+name: homecare
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: homecare-mysql
+    env_file: .env
+    environment:
+      TZ: UTC
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-time-zone=+00:00
+    ports:
+      - "127.0.0.1:3306:3306"   # DB 는 이 PC 안에서만. 로봇·다른 PC 는 8080 으로 서버에만 접속
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./infra/db/init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      retries: 10
+volumes:
+  mysql-data:

@@ -1,0 +1,5 @@
+# 실물 장비를 쓸 때만 (전부 mock 이면 필요 없음)
+pydobot                   # Dobot Magician
+pyrealsense2              # D435i
+opencv-python-headless    # HSV 색 판별
+numpy
