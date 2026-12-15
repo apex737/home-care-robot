@@ -104,6 +104,87 @@ def lateral_offset(px: float, py: float, fx: float, fy: float, fyaw: float) -> f
     return -(px - fx) * math.sin(fyaw) + (py - fy) * math.cos(fyaw)
 
 
+def front_wall_angle(
+    ranges: Iterable[float],
+    angle_min: float,
+    angle_increment: float,
+    sector_deg: float = 30.0,
+    min_range: float = 0.08,
+    max_range: float = 1.5,
+    max_rms: float = 0.03,
+) -> float | None:
+    """정면 평평한 벽 라이다 점들(x = r cos a, y = r sin a)에 직선을 맞춰 벽 수직 방향 오차(rad)를 구한다.
+
+    반환값은 steer_w 의 heading_err 와 같은 부호(벽 수직 방향 - 현재 로봇 방향, 왼쪽 회전 필요 시 +).
+    점 수가 부족하거나 평평한 벽이 아니면(잔차 RMS > max_rms) None 을 돌려준다.
+    """
+    half = math.radians(sector_deg) / 2.0
+    pts: list[tuple[float, float]] = []
+    for i, r in enumerate(ranges):
+        if r is None or not math.isfinite(r) or r < min_range or r > max_range:
+            continue
+        a = wrap(angle_min + i * angle_increment)
+        if _at_most(abs(a), half):
+            pts.append((r * math.cos(a), r * math.sin(a)))
+    if len(pts) < 4:
+        return None
+    ys = [p[1] for p in pts]
+    if max(ys) - min(ys) < 0.04:
+        return None
+    mx = sum(p[0] for p in pts) / len(pts)
+    my = sum(ys) / len(pts)
+    var_y = sum((y - my) ** 2 for y in ys)
+    if var_y < 1e-9:
+        return None
+    m = sum((p[1] - my) * (p[0] - mx) for p in pts) / var_y
+    c = mx - m * my
+    # 직선 x - m*y - c = 0 까지 수직 거리 RMS 로 모서리·장애물 오검출 제거
+    denom = math.hypot(1.0, m)
+    rms = math.sqrt(sum(((x - m * y - c) / denom) ** 2 for x, y in pts) / len(pts))
+    if rms > max_rms:
+        return None
+    return -math.atan(m)
+
+
+def marker_lateral_offset(forward_m: float, left_m: float, heading_err: float) -> float:
+    """로봇(base_footprint) 기준 마커 중심 위치 (forward_m, left_m) 와 벽 수직 방향 오차 heading_err 로부터
+    HOME 수직 중심선 대비 로봇의 옆 오차(왼쪽 치우침 +)를 계산한다."""
+    return forward_m * math.sin(heading_err) - left_m * math.cos(heading_err)
+
+
+class WallHeadingHold:
+    """정차 중 벽 수직 방향 유지 판단 (히스테리시스).
+
+    정차 자리는 라이다에서 벽까지 0.16m 라 각도 추정 잡음이 크다(12/15 시뮬: 30° 섹터에서 ±0.1rad 흔들려
+    보정이 켜졌다 꺼졌다를 반복). 그래서 start_tol 을 넘어야 회전을 시작하고, stop_tol 안으로 들어와야 멈춘다.
+    update(err) 반환: (지금 돌려야 하나, 'start' | 'stop' | None). err 가 None(벽 못 봄)이면 멈춘다.
+    """
+
+    def __init__(self, start_tol: float = 0.06, stop_tol: float = 0.02) -> None:
+        self.start_tol = start_tol
+        self.stop_tol = min(stop_tol, start_tol)
+        self.active = False
+
+    def update(self, err: float | None) -> tuple[bool, str | None]:
+        if err is None:
+            if self.active:
+                self.active = False
+                return False, 'stop'
+            return False, None
+        if self.active:
+            if abs(err) <= self.stop_tol:
+                self.active = False
+                return False, 'stop'
+            return True, None
+        if abs(err) > self.start_tol:
+            self.active = True
+            return True, 'start'
+        return False, None
+
+    def reset(self) -> None:
+        self.active = False
+
+
 def steer_w(lat: float, heading_err: float, line_gain: float, max_turn: float,
             heading_gain: float, max_w: float) -> float:
     """진입 직진 중 회전 속도. 옆 오차 lat(왼쪽 +)만큼 오른쪽으로 꺾은 방향을 목표로 삼는다.

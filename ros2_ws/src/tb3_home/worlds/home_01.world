@@ -1,8 +1,8 @@
 <?xml version="1.0"?>
-<!-- ÀÚµ¿ »ı¼º ÆÄÀÏ: tb3_home/gen_world.py ¸¦ °íÄ¡°í ´Ù½Ã »ı¼ºÇÒ °Í -->
+<!-- ìë™ ìƒì„± íŒŒì¼: tb3_home/gen_world.py ë¥¼ ê³ ì¹˜ê³  ë‹¤ì‹œ ìƒì„±í•  ê²ƒ -->
 <sdf version="1.6">
   <world name="home_01">
-    <!-- model://ground_plane, model://sun À» include ÇÏ¸é gzserver °¡ ¿Â¶óÀÎ ¸ğµ¨ DB Á¶È¸·Î ¸ØÃâ ¼ö ÀÖ¾î Á÷Á¢ Á¤ÀÇ -->
+    <!-- model://ground_plane, model://sun ì„ include í•˜ë©´ gzserver ê°€ ì˜¨ë¼ì¸ ëª¨ë¸ DB ì¡°íšŒë¡œ ë©ˆì¶œ ìˆ˜ ìˆì–´ ì§ì ‘ ì •ì˜ -->
     <light type="directional" name="sun">
       <cast_shadows>false</cast_shadows>
       <pose>0 0 10 0 0 0</pose>
@@ -33,107 +33,126 @@
     <model name="home_01">
       <static>true</static>
       <link name="wall_0">
-        <pose>-0.843 -1.000 0.175 0 0 0.0000</pose>
-        <collision name="col"><geometry><box><size>0.465 0.150 0.350</size></box></geometry></collision>
+        <pose>0.5000 -1.0000 0.1750 0 0 0.0000</pose>
+        <collision name="col"><geometry><box><size>3.1500 0.1500 0.3500</size></box></geometry></collision>
         <visual name="vis">
-          <geometry><box><size>0.465 0.150 0.350</size></box></geometry>
+          <geometry><box><size>3.1500 0.1500 0.3500</size></box></geometry>
           <material><ambient>0.9 0.9 0.85 1</ambient><diffuse>0.9 0.9 0.85 1</diffuse></material>
         </visual>
       </link>
       <link name="wall_1">
-        <pose>0.943 -1.000 0.175 0 0 0.0000</pose>
-        <collision name="col"><geometry><box><size>2.265 0.150 0.350</size></box></geometry></collision>
+        <pose>0.5000 1.0000 0.1750 0 0 0.0000</pose>
+        <collision name="col"><geometry><box><size>3.1500 0.1500 0.3500</size></box></geometry></collision>
         <visual name="vis">
-          <geometry><box><size>2.265 0.150 0.350</size></box></geometry>
+          <geometry><box><size>3.1500 0.1500 0.3500</size></box></geometry>
           <material><ambient>0.9 0.9 0.85 1</ambient><diffuse>0.9 0.9 0.85 1</diffuse></material>
         </visual>
       </link>
       <link name="wall_2">
-        <pose>0.500 1.000 0.175 0 0 0.0000</pose>
-        <collision name="col"><geometry><box><size>3.150 0.150 0.350</size></box></geometry></collision>
+        <pose>-1.0000 0.0000 0.1750 0 0 0.0000</pose>
+        <collision name="col"><geometry><box><size>0.1500 2.1500 0.3500</size></box></geometry></collision>
         <visual name="vis">
-          <geometry><box><size>3.150 0.150 0.350</size></box></geometry>
+          <geometry><box><size>0.1500 2.1500 0.3500</size></box></geometry>
           <material><ambient>0.9 0.9 0.85 1</ambient><diffuse>0.9 0.9 0.85 1</diffuse></material>
         </visual>
       </link>
       <link name="wall_3">
-        <pose>-1.000 0.000 0.175 0 0 0.0000</pose>
-        <collision name="col"><geometry><box><size>0.150 2.150 0.350</size></box></geometry></collision>
+        <pose>2.0000 0.0000 0.1750 0 0 0.0000</pose>
+        <collision name="col"><geometry><box><size>0.1500 2.1500 0.3500</size></box></geometry></collision>
         <visual name="vis">
-          <geometry><box><size>0.150 2.150 0.350</size></box></geometry>
+          <geometry><box><size>0.1500 2.1500 0.3500</size></box></geometry>
           <material><ambient>0.9 0.9 0.85 1</ambient><diffuse>0.9 0.9 0.85 1</diffuse></material>
         </visual>
       </link>
       <link name="wall_4">
-        <pose>2.000 0.000 0.175 0 0 0.0000</pose>
-        <collision name="col"><geometry><box><size>0.150 2.150 0.350</size></box></geometry></collision>
+        <pose>0.8000 -0.7375 0.1750 0 0 0.0000</pose>
+        <collision name="col"><geometry><box><size>0.1500 0.6750 0.3500</size></box></geometry></collision>
         <visual name="vis">
-          <geometry><box><size>0.150 2.150 0.350</size></box></geometry>
+          <geometry><box><size>0.1500 0.6750 0.3500</size></box></geometry>
           <material><ambient>0.9 0.9 0.85 1</ambient><diffuse>0.9 0.9 0.85 1</diffuse></material>
         </visual>
       </link>
       <link name="wall_5">
-        <pose>0.800 -0.738 0.175 0 0 0.0000</pose>
-        <collision name="col"><geometry><box><size>0.150 0.675 0.350</size></box></geometry></collision>
+        <pose>0.8000 0.7375 0.1750 0 0 0.0000</pose>
+        <collision name="col"><geometry><box><size>0.1500 0.6750 0.3500</size></box></geometry></collision>
         <visual name="vis">
-          <geometry><box><size>0.150 0.675 0.350</size></box></geometry>
-          <material><ambient>0.9 0.9 0.85 1</ambient><diffuse>0.9 0.9 0.85 1</diffuse></material>
-        </visual>
-      </link>
-      <link name="wall_6">
-        <pose>0.800 0.738 0.175 0 0 0.0000</pose>
-        <collision name="col"><geometry><box><size>0.150 0.675 0.350</size></box></geometry></collision>
-        <visual name="vis">
-          <geometry><box><size>0.150 0.675 0.350</size></box></geometry>
+          <geometry><box><size>0.1500 0.6750 0.3500</size></box></geometry>
           <material><ambient>0.9 0.9 0.85 1</ambient><diffuse>0.9 0.9 0.85 1</diffuse></material>
         </visual>
       </link>
       <link name="bed">
-        <pose>1.775 0.700 0.075 0 0 0.0000</pose>
-        <collision name="col"><geometry><box><size>0.300 0.450 0.150</size></box></geometry></collision>
+        <pose>1.7750 0.7000 0.0750 0 0 0.0000</pose>
+        <collision name="col"><geometry><box><size>0.3000 0.4500 0.1500</size></box></geometry></collision>
         <visual name="vis">
-          <geometry><box><size>0.300 0.450 0.150</size></box></geometry>
+          <geometry><box><size>0.3000 0.4500 0.1500</size></box></geometry>
           <material><ambient>0.85 0.85 0.95 1</ambient><diffuse>0.85 0.85 0.95 1</diffuse></material>
         </visual>
       </link>
-      <link name="dock_left">
-        <pose>-0.630 -1.195 0.175 0 0 0.0000</pose>
-        <collision name="col"><geometry><box><size>0.040 0.240 0.350</size></box></geometry></collision>
-        <visual name="vis">
-          <geometry><box><size>0.040 0.240 0.350</size></box></geometry>
-          <material><ambient>0.75 0.85 0.75 1</ambient><diffuse>0.75 0.85 0.75 1</diffuse></material>
+      <link name="aruco_home">
+        <visual name="plate">
+          <pose>-0.4000 -0.9235 0.1200 0 0 0</pose>
+          <geometry><box><size>0.1200 0.0020 0.1200</size></box></geometry>
+          <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse><emissive>0.35 0.35 0.35 1</emissive></material>
         </visual>
-      </link>
-      <link name="dock_right">
-        <pose>-0.170 -1.195 0.175 0 0 0.0000</pose>
-        <collision name="col"><geometry><box><size>0.040 0.240 0.350</size></box></geometry></collision>
-        <visual name="vis">
-          <geometry><box><size>0.040 0.240 0.350</size></box></geometry>
-          <material><ambient>0.75 0.85 0.75 1</ambient><diffuse>0.75 0.85 0.75 1</diffuse></material>
+        <visual name="cell_0_0">
+          <pose>-0.40000 -0.9220 0.15333 0 0 0</pose>
+          <geometry><box><size>0.08000 0.0020 0.01333</size></box></geometry>
+          <material><ambient>0.02 0.02 0.02 1</ambient><diffuse>0.02 0.02 0.02 1</diffuse></material>
         </visual>
-      </link>
-      <link name="dock_back">
-        <pose>-0.400 -1.295 0.175 0 0 0.0000</pose>
-        <collision name="col"><geometry><box><size>0.500 0.040 0.350</size></box></geometry></collision>
-        <visual name="vis">
-          <geometry><box><size>0.500 0.040 0.350</size></box></geometry>
-          <material><ambient>0.75 0.85 0.75 1</ambient><diffuse>0.75 0.85 0.75 1</diffuse></material>
+        <visual name="cell_1_0">
+          <pose>-0.36667 -0.9220 0.14000 0 0 0</pose>
+          <geometry><box><size>0.01333 0.0020 0.01333</size></box></geometry>
+          <material><ambient>0.02 0.02 0.02 1</ambient><diffuse>0.02 0.02 0.02 1</diffuse></material>
         </visual>
-      </link>
-      <link name="dock_flare_l">
-        <pose>-0.699 -0.864 0.175 0 0 -0.7854</pose>
-        <collision name="col"><geometry><box><size>0.212 0.040 0.350</size></box></geometry></collision>
-        <visual name="vis">
-          <geometry><box><size>0.212 0.040 0.350</size></box></geometry>
-          <material><ambient>0.75 0.85 0.75 1</ambient><diffuse>0.75 0.85 0.75 1</diffuse></material>
+        <visual name="cell_1_2">
+          <pose>-0.39333 -0.9220 0.14000 0 0 0</pose>
+          <geometry><box><size>0.01333 0.0020 0.01333</size></box></geometry>
+          <material><ambient>0.02 0.02 0.02 1</ambient><diffuse>0.02 0.02 0.02 1</diffuse></material>
         </visual>
-      </link>
-      <link name="dock_flare_r">
-        <pose>-0.101 -0.864 0.175 0 0 0.7854</pose>
-        <collision name="col"><geometry><box><size>0.212 0.040 0.350</size></box></geometry></collision>
-        <visual name="vis">
-          <geometry><box><size>0.212 0.040 0.350</size></box></geometry>
-          <material><ambient>0.75 0.85 0.75 1</ambient><diffuse>0.75 0.85 0.75 1</diffuse></material>
+        <visual name="cell_1_5">
+          <pose>-0.43333 -0.9220 0.14000 0 0 0</pose>
+          <geometry><box><size>0.01333 0.0020 0.01333</size></box></geometry>
+          <material><ambient>0.02 0.02 0.02 1</ambient><diffuse>0.02 0.02 0.02 1</diffuse></material>
+        </visual>
+        <visual name="cell_2_0">
+          <pose>-0.37333 -0.9220 0.12667 0 0 0</pose>
+          <geometry><box><size>0.02667 0.0020 0.01333</size></box></geometry>
+          <material><ambient>0.02 0.02 0.02 1</ambient><diffuse>0.02 0.02 0.02 1</diffuse></material>
+        </visual>
+        <visual name="cell_2_3">
+          <pose>-0.40667 -0.9220 0.12667 0 0 0</pose>
+          <geometry><box><size>0.01333 0.0020 0.01333</size></box></geometry>
+          <material><ambient>0.02 0.02 0.02 1</ambient><diffuse>0.02 0.02 0.02 1</diffuse></material>
+        </visual>
+        <visual name="cell_2_5">
+          <pose>-0.43333 -0.9220 0.12667 0 0 0</pose>
+          <geometry><box><size>0.01333 0.0020 0.01333</size></box></geometry>
+          <material><ambient>0.02 0.02 0.02 1</ambient><diffuse>0.02 0.02 0.02 1</diffuse></material>
+        </visual>
+        <visual name="cell_3_0">
+          <pose>-0.38000 -0.9220 0.11333 0 0 0</pose>
+          <geometry><box><size>0.04000 0.0020 0.01333</size></box></geometry>
+          <material><ambient>0.02 0.02 0.02 1</ambient><diffuse>0.02 0.02 0.02 1</diffuse></material>
+        </visual>
+        <visual name="cell_3_5">
+          <pose>-0.43333 -0.9220 0.11333 0 0 0</pose>
+          <geometry><box><size>0.01333 0.0020 0.01333</size></box></geometry>
+          <material><ambient>0.02 0.02 0.02 1</ambient><diffuse>0.02 0.02 0.02 1</diffuse></material>
+        </visual>
+        <visual name="cell_4_0">
+          <pose>-0.38000 -0.9220 0.10000 0 0 0</pose>
+          <geometry><box><size>0.04000 0.0020 0.01333</size></box></geometry>
+          <material><ambient>0.02 0.02 0.02 1</ambient><diffuse>0.02 0.02 0.02 1</diffuse></material>
+        </visual>
+        <visual name="cell_4_4">
+          <pose>-0.42667 -0.9220 0.10000 0 0 0</pose>
+          <geometry><box><size>0.02667 0.0020 0.01333</size></box></geometry>
+          <material><ambient>0.02 0.02 0.02 1</ambient><diffuse>0.02 0.02 0.02 1</diffuse></material>
+        </visual>
+        <visual name="cell_5_0">
+          <pose>-0.40000 -0.9220 0.08667 0 0 0</pose>
+          <geometry><box><size>0.08000 0.0020 0.01333</size></box></geometry>
+          <material><ambient>0.02 0.02 0.02 1</ambient><diffuse>0.02 0.02 0.02 1</diffuse></material>
         </visual>
       </link>
     </model>

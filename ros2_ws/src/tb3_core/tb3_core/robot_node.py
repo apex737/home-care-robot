@@ -36,6 +36,8 @@ from dataclasses import fields, replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import cv2
+import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_share_directory
 from rclpy.clock import Clock, ClockType
@@ -47,8 +49,10 @@ from sensor_msgs.msg import BatteryState, CameraInfo, CompressedImage, Image, La
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Bool, Header, String
 
+from tb3_core.aruco import ArucoConfig, ArucoHomeDetector
 from tb3_core.captures import CaptureUploader
-from tb3_core.dock import DockConfig, DockController, align_w, front_min, lateral_offset, sector_min, steer_w, wrap
+from tb3_core.dock import (DockConfig, DockController, WallHeadingHold, align_w, front_min, front_wall_angle, lateral_offset,
+                           marker_lateral_offset, sector_min, steer_w, wrap)
 from tb3_core.emergency import EmergencyConfig, EmergencyFlow, PhotoConfig, PhotoSession
 from tb3_core.medication import MedicationConfig, MedicationFlow
 from tb3_core.events import EventIdGen, EventSender, Incident
@@ -106,17 +110,25 @@ class RobotNode(Node):
         p('dock_align_gain', 1.5)          # yaw 맞춤 회전 속도 = gain × 오차 (rad/s per rad)
         p('dock_align_max_w', 0.4)         # yaw 맞춤 최대 회전 속도 (rad/s)
         p('dock_align_min_w', 0.15)        # 이보다 느리면 바퀴 마찰로 안 돎
-        p('dock_align_timeout', 10.0)      # yaw 맞춤 상한 (s). 넘었을 때 오차가 dock_align_max_err 안이면 진입 (V자 가이드에 맡김)
-        p('dock_align_max_err', 0.3)       #   … 넘거나 위치를 모르면 진입하지 않고 실패 (재시도 대기)
-        p('dock_retry_sec', 30.0)          # 독 가기·진입 실패 뒤 다시 시도까지 (s)
+        p('dock_align_timeout', 10.0)      # yaw 맞춤 상한 (s). 넘었을 때 오차가 dock_align_max_err 안이면 진입
+        p('dock_align_max_err', 0.35)      #   … 넘거나 위치를 모르면 진입하지 않고 실패 (재시도 대기)
+        p('dock_retry_sec', 15.0)          # 독 가기·진입 실패 뒤 다시 시도까지 (s)
         p('dock_left_margin', 0.10)        # docked 인데 정면 거리가 정차 기준 + 여유 + 이 값보다 2초 이어 멀면 독에서 밀려난 것으로 봄
-        p('dock_heading_gain', 1.5)        # 진입·이탈 직진 중 방향 유지 (rad/s per rad).
-        p('dock_heading_max_w', 0.3)       #   시뮬 로봇은 회전 명령 0 이어도 돌아 V자 가이드 끝에 걸렸음 (12/14)
-        p('dock_line_gain', 3.0)           # 진입: 독 중심선 따라가기 (맵 좌표). 옆 오차 1m 당 목표 방향을 atan(3) 만큼 꺾음
-        p('dock_line_max_turn', 0.4)       #   꺾는 상한 (rad). NAV2 도착 오차(xy 0.15)를 V자 가이드 입구 안으로 넣는 정도
-        p('dock_side_deg', [45.0, 100.0])  # 좌우 거리를 잴 라이다 방향 범위 (정면 0°, 왼쪽 +, 오른쪽은 부호 반대)
-        p('dock_center_zone', 0.40)        # 좌우 라이다 거리가 둘 다 이 안이면 가이드·홈 안 → 그때부터 라이다로 가운데 맞춤(유지)
-                                           #   (AMCL 이 시뮬에서 5~10cm 어긋나 입구 여유 5.7cm 를 넘음, 12/14)
+        p('dock_heading_gain', 2.5)        # 진입·이탈 직진 중 벽 수직 방향 유지 (rad/s per rad)
+        p('dock_heading_max_w', 0.35)
+        p('dock_line_gain', 5.0)           # 진입: HOME 중심선 따라가기. 옆 오차 1m 당 목표 방향을 atan(gain) 만큼 꺾음
+        p('dock_line_max_turn', 0.50)      #   꺾는 상한 (rad)
+        p('dock_aruco_enabled', True)      # 진입(align·entering) 동안만 카메라로 HOME ArUco 마커를 읽어 정밀 정렬
+        p('dock_aruco_id', 0)              # DICT_4X4_50 마커 ID
+        p('dock_aruco_size', 0.08)         # 검은 마커 외곽 정사각형 한 변 길이 (m)
+        p('dock_aruco_min_dist', 0.24)     # 카메라 우측 편심(4.7cm)으로 좌측 경계 잘리기 전 맞춰 둔 수직 축으로 직진 마무리
+        p('dock_aruco_stale_sec', 0.45)
+        p('dock_wall_sector_deg', 30.0)    # 평평한 정면 벽 수직 각도 계산용 라이다 섹터 (deg)
+        p('dock_hold_tol', 0.06)           # 정차 중 라이다 벽 수직 오차가 이보다 크면 제자리에서 수직으로 되돌림 (rad, 카메라 안 씀)
+        p('dock_hold_stop_tol', 0.02)      # 되돌리기 시작했으면 이 안으로 들어올 때까지 돈다 (히스테리시스, 잡음에 켜졌다 꺼졌다 방지)
+        p('dock_hold_sector_deg', 80.0)    # 정차 중 벽 각도는 넓은 섹터로 (0.16m 에서 30° 섹터는 벽 위 점이 ±4cm 뿐이라 잡음이 큼)
+        p('dock_side_deg', [45.0, 100.0])  # (폴백용) 좌우 거리를 잴 라이다 방향 범위
+        p('dock_center_zone', 0.40)
         for f in fields(MedicationConfig):  # med_<이름>: 복약 배달 판단값 (tb3_core/medication.py MedicationConfig 기본값)
             p(_med_param(f.name), getattr(MedicationConfig, f.name))
         p('speech_topic', '/tb3/speech')   # 음성 클립 키 발행 토픽 (Pi 의 tb3_pi speech_node 가 재생)
@@ -347,6 +359,7 @@ class RobotNode(Node):
         self.create_subscription(BatteryState, g('battery_topic'), self._on_battery, 10)
         self.camera_stale_sec = g('camera_stale_sec')
         self._camera_last = None
+        self._camera_K = None
         self.create_subscription(CAMERA_TYPES[g('camera_msg_type')], g('camera_topic'),
                                  self._on_camera, qos_profile_sensor_data)
 
@@ -382,6 +395,25 @@ class RobotNode(Node):
         self.dock_heading_gain, self.dock_heading_max_w = g('dock_heading_gain'), g('dock_heading_max_w')
         self.dock_line_gain, self.dock_line_max_turn = g('dock_line_gain'), g('dock_line_max_turn')
         self.dock_center_zone = g('dock_center_zone')
+        self.dock_aruco_enabled = bool(g('dock_aruco_enabled'))
+        self.dock_aruco_min_dist = float(g('dock_aruco_min_dist'))
+        self.dock_aruco_stale_sec = float(g('dock_aruco_stale_sec'))
+        self.dock_wall_sector_deg = float(g('dock_wall_sector_deg'))
+        self.dock_hold = WallHeadingHold(float(g('dock_hold_tol')), float(g('dock_hold_stop_tol')))
+        self.dock_hold_sector_deg = float(g('dock_hold_sector_deg'))
+        self.aruco = ArucoHomeDetector(ArucoConfig(
+            marker_id=int(g('dock_aruco_id')),
+            marker_size=float(g('dock_aruco_size')),
+            cam_x=float(g('camera_x')),
+            cam_y=float(g('camera_y')),
+            hfov=float(g('camera_hfov')),
+        )) if self.dock_aruco_enabled else None
+        self._dock_cam_sub = None          # align·entering 동안만 카메라 구독 (정차 후 즉시 해제해 사생활 원칙 유지)
+        self._aruco_obs = None             # 마지막 ArucoObservation
+        self._aruco_mono = 0.0
+        self._aruco_infer_mono = 0.0
+        self._aruco_seen = False           # 이번 진입에서 ArUco 마커로 중심선을 잡았는지
+        self._aruco_last_lat = None
         # 독 단계: None / to_front(NAV2) / align(yaw 맞춤) / entering / docked / leaving / failed(재시도 대기)
         self.dock_phase = None
         self._dock_t0 = 0.0
@@ -454,8 +486,55 @@ class RobotNode(Node):
         """이동 취소 직후 0 속도를 잠깐 보내 확실히 세운다 (NAV2 목표가 없을 때만 부름)."""
         self._zero_until = time.monotonic() + sec
 
-    def _on_camera(self, _msg):
+    def _on_camera(self, msg):
         self._camera_last = time.monotonic()
+        if self._camera_K is None and isinstance(msg, CameraInfo) and len(msg.k) == 9 and msg.k[0] > 0.0:
+            self._camera_K = np.array(msg.k, dtype=np.float64).reshape(3, 3)
+
+    def _set_dock_camera(self, active):
+        """HOME 진입(align·entering) 구간에만 카메라 토픽을 구독하고, 정차·이탈 시 즉시 해제한다."""
+        if not self.dock_aruco_enabled or self.aruco is None:
+            return
+        if active:
+            if self._dock_cam_sub is None:
+                typ = CompressedImage if self.stream_msg_type == 'compressed' else Image
+                self._dock_cam_sub = self.create_subscription(
+                    typ, self.stream_topic, self._on_dock_image, qos_profile_sensor_data)
+        else:
+            if self._dock_cam_sub is not None:
+                self.destroy_subscription(self._dock_cam_sub)
+                self._dock_cam_sub = None
+            self._aruco_obs = None
+
+    def _on_dock_image(self, msg):
+        now = time.monotonic()
+        if now - self._aruco_infer_mono < 0.15:   # 최대 약 6~7Hz 로 제한 (0.04m/s 저속 진입에 충분)
+            return
+        self._aruco_infer_mono = now
+        try:
+            if isinstance(msg, CompressedImage):
+                gray = cv2.imdecode(np.frombuffer(msg.data, np.uint8), cv2.IMREAD_GRAYSCALE)
+            else:
+                if msg.encoding == 'mono8':
+                    gray = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.step)[:, :msg.width]
+                elif msg.encoding in ('rgb8', 'bgr8'):
+                    a = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.step)[:, :msg.width * 3]
+                    a = a.reshape(msg.height, msg.width, 3)
+                    code = cv2.COLOR_RGB2GRAY if msg.encoding == 'rgb8' else cv2.COLOR_BGR2GRAY
+                    gray = cv2.cvtColor(a, code)
+                else:
+                    return
+        except Exception:
+            return
+        obs = self.aruco.detect(gray, camera_matrix=self._camera_K)
+        if obs is not None:
+            self._aruco_obs = obs
+            self._aruco_mono = now
+
+    def _fresh_aruco(self, now):
+        if self._aruco_obs is None or now - self._aruco_mono > self.dock_aruco_stale_sec:
+            return None
+        return self._aruco_obs
 
     def _on_person(self, msg):
         try:
@@ -714,16 +793,16 @@ class RobotNode(Node):
         x, y, yaw = self.rooms.dock_front
         pose = self.nav.pose()
         if pose is not None:
-            # 독 안에서 켜짐(평소 대기 자리)·재시작·이탈 실패: 맵에선 입구가 벽이라 NAV2 로 못 나감 → 정차로 보거나 후진부터
-            # (12/14 시뮬: 출동 이탈이 끼임으로 실패한 뒤 NAV2 가 독 앞으로 못 가 계속 실패했음)
+            # HOME 벽 앞에서 켜짐·재시작: 벽 쪽으로 진입해 있고 옆 오차도 작으면 정차로 보거나 후진부터
             along = (pose[0] - x) * math.cos(yaw) + (pose[1] - y) * math.sin(yaw)
-            if along >= self.dock.cfg.min_forward:
+            lat0 = abs(lateral_offset(pose[0], pose[1], x, y, yaw))
+            if along >= self.dock.cfg.min_forward and lat0 <= 0.25:
                 f = self._front()
                 if f is not None and f <= self.dock.cfg.stop_dist + self.dock.cfg.stall_ok_margin:
                     self.dock_phase = 'docked'
-                    self.get_logger().warning(f'[독] 시작 위치가 독 안 (정면 {f:.3f}m) → docked')
+                    self.get_logger().warning(f'[독] 시작 위치가 HOME 정차 자리 (정면 {f:.3f}m) → docked')
                 else:
-                    self.get_logger().warning(f'[독] 시작 위치가 독 입구 쪽 (앞으로 {along:.2f}m) → 후진 이탈부터')
+                    self.get_logger().warning(f'[독] 시작 위치가 HOME 벽 근처 (앞으로 {along:.2f}m) → 후진 이탈부터')
                     self._leave_dock(now)
                 return
         self.get_logger().info(f'[독] 독 앞 ({x:.2f}, {y:.2f}) 으로 이동')
@@ -731,6 +810,7 @@ class RobotNode(Node):
         self.nav.go_to((x, y), yaw=yaw)
 
     def _dock_fail(self, now, why):
+        self._set_dock_camera(False)
         self.get_logger().warning(f'[독] 실패: {why} → {self.dock_retry_sec:.0f}초 뒤 다시')
         self.dock_phase, self._dock_retry_at = 'failed', now + self.dock_retry_sec
 
@@ -739,6 +819,16 @@ class RobotNode(Node):
         if sc is None:
             return None
         return front_min(sc.ranges, sc.angle_min, sc.angle_increment, self.dock.cfg.front_sector_deg)
+
+    def _wall_angle(self, sector_deg=None):
+        """정면 평평한 벽의 수직 방향 오차(rad). 스캔이 없거나 평평한 벽이 아니면 None."""
+        sc = self._scan
+        if sc is None:
+            return None
+        return front_wall_angle(
+            sc.ranges, sc.angle_min, sc.angle_increment,
+            sector_deg=sector_deg or self.dock_wall_sector_deg, min_range=max(0.08, float(sc.range_min)),
+        )
 
     def _sides(self):
         """(왼쪽, 오른쪽) 라이다 최소 거리 (dock_side_deg 범위). 스캔 없으면 (None, None)."""
@@ -761,52 +851,94 @@ class RobotNode(Node):
                 if now - self._dock_far_since >= 2.0:
                     self.get_logger().warning(f'[독] 정차 중 정면 {f:.2f}m → 독에서 벗어남 (docked 해제, 다시 들어감)')
                     self.dock_phase, self._dock_far_since = None, None
+                    self.dock_hold.reset()
             else:
                 self._dock_far_since = None
+            # 정차 중 방향 유지: 앞범퍼가 벽에서 약 5cm 라 15° 만 돌아도 앞 모서리가 벽에 닿을 만큼 가까워진다
+            # (시뮬 로봇은 정지 명령 뒤에도 천천히 돎, 실물은 사람이 건드린 경우). 라이다 벽 각도만 쓰고 카메라는 쓰지 않는다.
+            # 수직 쪽으로 되돌리는 회전은 모서리를 벽에서 멀어지게 하는 방향이라 안전하다
+            w_err = self._wall_angle(self.dock_hold_sector_deg)
+            turn, ev = self.dock_hold.update(w_err)
+            if turn:
+                t = Twist()
+                t.angular.z = align_w(w_err, self.dock_align_gain, self.dock_align_max_w, self.dock_align_min_w)
+                self.cmd_pub.publish(t)
+                if ev == 'start':
+                    self.get_logger().info(f'[독] 정차 중 벽 수직 오차 {w_err:+.3f}rad → 제자리 보정')
+            elif ev == 'stop':
+                self.cmd_pub.publish(Twist())
             return False
         if ph == 'to_front':
             if self.nav.state == 'arrived':
+                self._aruco_obs = None
+                self._set_dock_camera(True)
                 self.dock_phase, self._dock_t0 = 'align', now
             elif self.nav.state in ('failed', 'idle'):
                 self._dock_fail(now, f'독 앞까지 못 감 (nav={self.nav.state})')
             return False
         if ph == 'align':
+            self._set_dock_camera(True)
             pose = self.nav.pose()
-            err = None if pose is None else wrap(self.rooms.dock_front[2] - pose[2])
+            map_err = None if pose is None else wrap(self.rooms.dock_front[2] - pose[2])
+            ar = self._fresh_aruco(now)
+            # ArUco 마커가 보이면 몸통 중심을 마커로 바로 향하게 맞추고, 아직 안 보이면 벽 방향(dock_front yaw)으로 먼저 돌린다
+            if ar is not None:
+                err = ar.bearing_rad
+                src = f'aruco(d={ar.forward_m:.2f}m, left={ar.left_m:+.3f}m)'
+            else:
+                err = map_err
+                src = 'map'
             t = Twist()
-            timed_out = now - self._dock_t0 >= self.dock_align_timeout
-            if not timed_out and (err is None or abs(err) > self.dock_align_tol):
-                if err is not None:                          # 위치를 잠깐 모르면 멈춰서 기다린다
+            elapsed = now - self._dock_t0
+            timed_out = elapsed >= self.dock_align_timeout
+            # 마커 탐색을 위해 카메라 첫 프레임이 들어올 최소 0.4초는 기다림
+            waiting_first_aruco = (self.dock_aruco_enabled and ar is None and elapsed < 0.5)
+            if not timed_out and (waiting_first_aruco or err is None or abs(err) > self.dock_align_tol):
+                if err is not None and abs(err) > self.dock_align_tol:
                     t.angular.z = align_w(err, self.dock_align_gain, self.dock_align_max_w, self.dock_align_min_w)
                 self.cmd_pub.publish(t)
                 return True
             self.cmd_pub.publish(t)
             if err is None or abs(err) > self.dock_align_max_err:
-                self._dock_fail(now, f'yaw 맞춤 못 함 (오차 {err})')
+                self._dock_fail(now, f'yaw 맞춤 못 함 ({src}, 오차 {err})')
                 return True
-            self.get_logger().info(f'[독] yaw 맞춤 끝 (오차 {err:+.3f}rad) → 저속 진입')
+            wall_err = self._wall_angle()
+            if wall_err is not None and (map_err is None or abs(wrap(wall_err - map_err)) < 0.6):
+                dock_yaw = wrap(self._odom_yaw + wall_err)
+            elif map_err is not None:
+                dock_yaw = wrap(self._odom_yaw + map_err)
+            else:
+                dock_yaw = wrap(self._odom_yaw + (ar.normal_yaw_rad if ar is not None else err))
+            self.get_logger().info(f'[독] 정렬 끝 ({src}, 오차 {err:+.3f}rad, 벽각 '
+                                   f'{"없음" if wall_err is None else f"{wall_err:+.3f}rad"}) → 저속 진입')
             self.dock.start_dock(now)
-            # 진입 중 방향 기준은 오도메트리 (AMCL 은 튈 수 있음): 지금 오도메트리 방향 + 남은 맵 yaw 오차
-            self.dock_phase, self._dock_yaw, self._dock_center = 'entering', wrap(self._odom_yaw + err), False
+            self.dock_phase, self._dock_yaw, self._dock_center = 'entering', dock_yaw, False
             self._has_dock_yaw = True
+            self._aruco_seen = ar is not None
+            self._aruco_last_lat = None
             return True
         if ph in ('entering', 'leaving'):
             v, w = self.dock.step(now, self._front(), self._odom_twist[0], self._odom_xy)
             t = Twist()
             t.linear.x, t.angular.z = float(v), float(w)
-            if v != 0.0:                     # DockController 는 회전을 내지 않는다(정렬은 V자 가이드). 조향은 노드 몫
+            if v != 0.0:                     # DockController 는 직진 속도만 내고, ArUco·벽 수직 조향은 노드가 맡는다
                 t.angular.z = self._dock_steer(v)
             self.cmd_pub.publish(t)
             if not self.dock.done:
                 return True
             if ph == 'entering':
+                self._set_dock_camera(False)
                 if self.dock.state == 'docked':
                     self.dock_phase = 'docked'
+                    self.dock_hold.reset()
                     f = self._front()
-                    self.get_logger().warning(f'[독] 정차 (docked, 재시도 {self.dock.retries}회, '
-                                              f'정면 {"없음" if f is None else f"{f:.3f}m"})')
+                    w_err = self._wall_angle(self.dock_hold_sector_deg)
+                    lat_note = '' if self._aruco_last_lat is None else f', 마커편차 {self._aruco_last_lat * 100:+.1f}cm'
+                    self.get_logger().warning(
+                        f'[독] HOME 정차 (docked, ArUco={"O" if self._aruco_seen else "X"}{lat_note}, '
+                        f'재시도 {self.dock.retries}회, 정면 {"없음" if f is None else f"{f:.3f}m"}, '
+                        f'벽 수직 오차 {"없음" if w_err is None else f"{w_err:+.3f}rad"})')
                 else:
-                    # 홈 안에서 멈췄을 수 있으니 후진해 나온 뒤 재시도 대기
                     self.get_logger().warning(f'[독] 진입 실패 ({self.dock.reason}) → 후진 이탈')
                     self._leave_dock(now, after=lambda why=self.dock.reason: self._dock_fail(time.monotonic(),
                                                                                               f'진입 {why}'))
@@ -832,34 +964,54 @@ class RobotNode(Node):
         return False
 
     def _dock_steer(self, v):
-        """직진 중 회전 명령. 진입(전진)은 맵 좌표로 독 중심선을 따라가고(NAV2 도착 옆 오차를 입구 안으로),
-        이탈(후진)·위치 모름은 오도메트리 방향만 유지한다. 마지막 몇 cm 정렬은 V자 가이드 몫."""
+        """직진 중 회전 명령.
+        - 진입(v > 0): 정면 라이다로 평평한 벽의 수직 축(_dock_yaw)을 실시간 보정하고,
+          ArUco 마커가 보이면(≥ dock_aruco_min_dist) 마커 수직 중심선 대비 옆 오차(lat)를 0 으로 수렴시킨다.
+          초근접 구간(< dock_aruco_min_dist)에서는 맞춰 놓은 수직 축 그대로 직진해 정면 라이다 거리에서 멈춘다.
+          (ArUco 미사용·미검출 시에는 기존 라이다 좌우 벽 / 맵 중심선 폴백)
+        - 이탈(v < 0): 진입 때 맞춘 수직 축 오도메트리 방향을 그대로 유지해 직선 후진한다.
+        """
         lat = 0.0
         if v > 0:
-            dl, dr = self._sides()
-            if dl is not None and dr is not None and max(dl, dr) < self.dock_center_zone:
-                self._dock_center = True                     # 한 번 들어오면 유지 (경계에서 맵↔라이다 오가며 튀지 않게)
-            if self._dock_center:
-                if dl is not None and dr is not None:
-                    lat = (dr - dl) / 2.0                    # 가이드·홈 안: 실제 벽 기준 (왼쪽이 가까우면 + = 왼쪽에 치우침)
+            wall_err = self._wall_angle()
+            if wall_err is not None and abs(wrap(self._odom_yaw + wall_err - self._dock_yaw)) < 0.45:
+                self._dock_yaw = wrap(self._odom_yaw + wall_err)
+            heading_err = wrap(self._dock_yaw - self._odom_yaw)
+            ar = self._fresh_aruco(time.monotonic())
+            if ar is not None and ar.forward_m >= self.dock_aruco_min_dist:
+                lat = marker_lateral_offset(ar.forward_m, ar.left_m, heading_err)
+                self._aruco_seen = True
+                self._aruco_last_lat = lat
+            elif self._aruco_seen:
+                lat = 0.0                                        # 초근접 마무리: 이미 맞춘 중심선·벽 수직 축으로 직진
             else:
-                pose = self.nav.pose()
-                if pose is not None:
-                    lat = lateral_offset(pose[0], pose[1], *self.rooms.dock_front)
-        return steer_w(lat, self._dock_yaw - self._odom_yaw, self.dock_line_gain, self.dock_line_max_turn,
+                dl, dr = self._sides()
+                if dl is not None and dr is not None and max(dl, dr) < self.dock_center_zone:
+                    self._dock_center = True
+                if self._dock_center:
+                    if dl is not None and dr is not None:
+                        lat = (dr - dl) / 2.0
+                else:
+                    pose = self.nav.pose()
+                    if pose is not None:
+                        lat = lateral_offset(pose[0], pose[1], *self.rooms.dock_front)
+            return steer_w(lat, heading_err, self.dock_line_gain, self.dock_line_max_turn,
+                           self.dock_heading_gain, self.dock_heading_max_w)
+        return steer_w(0.0, self._dock_yaw - self._odom_yaw, self.dock_line_gain, self.dock_line_max_turn,
                        self.dock_heading_gain, self.dock_heading_max_w)
 
     def _leave_dock(self, now, after=None):
-        """독 안(진입 중 포함)에서 후진 이탈. 끝나면 after()."""
+        """HOME 벽 앞에서 직선 후진 이탈. 끝나면 after()."""
+        self._set_dock_camera(False)
         self.dock.start_undock(now)
         self.dock_phase, self._dock_after_leave = 'leaving', after
         if not self._has_dock_yaw:
-            # 독 안에서 부팅된 경우만 현재 방향 사용. 진입해 정차한 독은 정차 중 시뮬 회전 드리프트로 틀어진 방향 대신 진입 축을 유지
             self._dock_yaw = self._odom_yaw
 
     def _leave_dock_for_task(self):
-        """출동 명령: 독으로 가던 중이면 그만두고, 독 안이면 후진 이탈부터 (그동안 응급 흐름은 쉼)."""
+        """출동 명령: HOME 으로 가던 중이면 그만두고, 벽 앞에 있으면 후진 이탈부터 (그동안 응급 흐름은 쉼)."""
         ph = self.dock_phase
+        self._set_dock_camera(False)
         if ph == 'to_front':
             self.nav.cancel()
             self.dock_phase = None
@@ -1589,6 +1741,7 @@ class RobotNode(Node):
                 f'실패 {ps["failed"]} {ps["laps"]}바퀴')
 
     def destroy_node(self):
+        self._set_dock_camera(False)
         self.streamer.stop()
         self.uploader.close()
         self.sender.close()

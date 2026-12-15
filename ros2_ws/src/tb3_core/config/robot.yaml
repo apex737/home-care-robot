@@ -15,27 +15,35 @@ tb3_robot:
     retry_wait_sec: 3.0                    # 이동 실패 시 다음 지점으로 넘어가기 전 대기
     go_to_timeout: 90.0
     autostart_patrol: true                 # NAV2·위치 추정이 준비되면 자동으로 순찰 시작
-    idle_behavior: patrol                  # patrol: 평소 순찰 / dock: 평소 독에서 대기 (12/14 컨셉). 독 위치는 rooms 파일 dock.front
-    # ---- 독 진입·이탈 (tb3_core/dock.py DockConfig). 거리는 시뮬 독 홈 기준, 실물은 12/21 에 잰다 (정지 거리 10회)
+    idle_behavior: patrol                  # patrol: 평소 순찰 / dock: 평소 HOME 벽 앞 대기 (12/15 ArUco+라이다). 목표는 rooms 파일 dock.front
+    # ---- HOME(독) 진입·이탈 (tb3_core/dock.py + aruco.py). 평평한 벽 ArUco 마커 정렬 + 정면 라이다 정지
     dock_approach_speed: 0.04              # 저속 직진 m/s (0.03~0.05)
-    dock_stop_dist: 0.18                   # 라이다 정면 거리 < 이 값이 2프레임 → 정차 (라이다는 로봇 중심보다 0.064m 뒤)
+    dock_stop_dist: 0.18                   # 라이다 정면 거리 < 이 값이 2프레임 → 정차 (앞범퍼·카메라에서 벽까지 약 4.7cm)
     dock_stop_confirm: 2
-    dock_min_forward: 0.45                 # 이만큼도 못 가고 막히면 독 안이 아님(발·물건·가이드 끝에 걸림) → 실패 blocked
-                                           #   독 앞 목표점에서 정차까지 약 0.71m, NAV2 도착 오차 0.15 → 0.56 이상. 12/14 시뮬: 가이드 끝 0.40m 에서 docked 오판
-    dock_max_forward: 1.1                  # 독 앞 목표점에서 홈 안쪽까지 약 0.71m + NAV2 도착 오차 0.15 + 여유 (0.9 는 12/14 시뮬에서 overshoot). 독이 없는 곳 방지용
-    dock_timeout: 45.0                     # 진입 전체 상한 s (1.1m / 0.04 = 27.5s + 끼임 재시도 1회 약 9s)
-    dock_undock_dist: 0.55                 # 이탈 후진 거리. 0.3 이면 로봇 중심이 아랫벽(맵에는 막힌 벽)에서 0.07m 라 NAV2 출발이 막힘,
-                                           #   0.45 는 V자 가이드 끝을 겨우 지남 → 0.55
-    dock_undock_timeout: 18.0              # 0.55m / 0.05m/s = 11s + 가속
-    dock_align_tol: 0.05                   # 독 앞에서 진입 전 yaw 맞춤 (rad). NAV2 도착 yaw 오차 0.25 는 너무 큼
-    dock_align_timeout: 10.0               # 넘었을 때 오차가 dock_align_max_err(0.3) 안이면 진입, 아니면 실패
-    dock_heading_gain: 1.5                 # 직진 중 방향 유지 (오도메트리 yaw). 시뮬 로봇은 회전 명령 0 이어도 돎
-    dock_heading_max_w: 0.3
-    dock_line_gain: 3.0                    # 진입: 독 중심선 옆 오차 1m 당 atan(3) 만큼 꺾음
-    dock_line_max_turn: 0.4
-    dock_side_deg: [45.0, 100.0]           # 가이드·홈 안에서 좌우 거리를 잴 라이다 방향
-    dock_center_zone: 0.40                 # 좌우 거리가 둘 다 이 안이면 라이다로 가운데 맞춤 (AMCL 이 5~10cm 어긋나 입구 여유 5.7cm 초과, 12/14 시뮬)
-    dock_retry_sec: 30.0                   # 독 가기·진입 실패 뒤 다시 시도까지
+    dock_min_forward: 0.15                 # 시작점 대비 최소 전진 거리 (평평한 벽 HOME: dock.front 에서 약 0.36m 전진, NAV2 오차 감안)
+    dock_max_forward: 0.75                 # 전진 최대 허용 거리 (넘으면 overshoot)
+    dock_timeout: 35.0                     # 진입 전체 상한 s
+    dock_undock_dist: 0.38                 # 이탈 후진 거리 (벽 앞 y≈-0.81 에서 costmap 자유 구역 y≈-0.43 까지 직선 후진)
+    dock_undock_timeout: 12.0              # 0.38m / 0.05m/s = 7.6s + 가속 여유
+    dock_align_tol: 0.05                   # 진입 전 마커(또는 벽) 방향 맞춤 허용 오차 (rad)
+    dock_align_timeout: 10.0               # 넘었을 때 오차가 dock_align_max_err(0.35) 안이면 진입, 아니면 실패
+    dock_align_max_err: 0.35
+    dock_heading_gain: 2.5                 # 직진 중 벽 수직 방향 유지 게인 (rad/s per rad)
+    dock_heading_max_w: 0.35
+    dock_line_gain: 5.0                    # 진입: ArUco 마커 중심선 옆 오차 1m 당 atan(5.0) 만큼 꺾음
+    dock_line_max_turn: 0.50
+    dock_aruco_enabled: true               # 진입(align·entering) 동안만 카메라로 HOME ArUco 마커를 읽어 중앙 정렬 (정차 즉시 구독 해제)
+    dock_aruco_id: 0                       # DICT_4X4_50 마커 ID
+    dock_aruco_size: 0.08                  # 검은 마커 외곽 정사각형 한 변 길이 (m, 8cm)
+    dock_aruco_min_dist: 0.24              # 카메라 편심(4.7cm)으로 좌측 잘림이 생기기 전(zc≈17cm) 수직 축으로 직진 마무리
+    dock_aruco_stale_sec: 0.45             # 마지막 마커 검출 유효 시간 (s)
+    dock_wall_sector_deg: 30.0             # 평평한 정면 벽 수직 각도를 잴 라이다 섹터 폭 (deg)
+    dock_hold_tol: 0.06                    # 정차 중 벽 수직 오차가 이보다 크면(약 3.4°) 제자리 보정. 15° 돌면 앞 모서리~벽 약 1.3cm
+    dock_hold_stop_tol: 0.02               # 보정을 시작하면 이 안으로 들어올 때까지 돈다 (히스테리시스)
+    dock_hold_sector_deg: 80.0             # 정차 중 벽 각도 라이다 섹터. 30° 는 0.16m 에서 벽 위 점이 ±4cm 라 잡음 ±0.1rad (12/15 시뮬 진동)
+    dock_side_deg: [45.0, 100.0]           # (폴백용) 홈 형태일 때 좌우 거리 라이다 범위
+    dock_center_zone: 0.40
+    dock_retry_sec: 15.0                   # 진입 실패 뒤 재시도 간격 (s)
     # ---- 복약 배달 (tb3_core/medication.py MedicationConfig, 할머니 자리는 rooms 파일 med_spot)
     med_approach_dist: 0.7                 # 할머니 자리에서 정차할 거리 (m)
     med_max_approach_tries: 3              # 접근점 후보 최대 시도 수 (모두 실패 시 aborted)

@@ -13,8 +13,14 @@ import importlib.util
 import json
 import os
 import sys
+import threading
 import time
 import urllib.request
+
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import Bool, String
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location('s5', os.path.join(HERE, 'step5_sim_test.py'))
@@ -33,6 +39,49 @@ RESULT = {}
 HOME = ['patrol']                                    # 평소 mode: 순찰 운영 patrol, 독 대기 운영(DEMO_IDLE=dock) idle
 LAST_END = [0.0]                                     # 마지막 해제 시각 (같은 자리 무시 60초, sim_overrides.yaml)
 INTERACTIVE = sys.stdin.isatty()
+PI_LOG = os.path.join(s5.S, 'ros_logs', 'pi.log')
+WATCH = None
+
+
+class _TopicWatch(Node):
+    """시나리오 검증용 /tb3/speech · /tb3/rec_led 구독 노드."""
+
+    def __init__(self):
+        super().__init__('demo_scenario_watch')
+        self.lock = threading.Lock()
+        self.speeches = []
+        self.rec_led = None
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=ReliabilityPolicy.RELIABLE)
+        self.create_subscription(String, '/tb3/speech', self._on_speech, 10)
+        self.create_subscription(Bool, '/tb3/rec_led', self._on_led, latched)
+
+    def _on_speech(self, msg):
+        with self.lock:
+            self.speeches.append(msg.data)
+
+    def _on_led(self, msg):
+        with self.lock:
+            self.rec_led = bool(msg.data)
+
+    def speech_mark(self):
+        with self.lock:
+            return len(self.speeches)
+
+    def speech_since(self, idx):
+        with self.lock:
+            return list(self.speeches[idx:])
+
+    def led_is(self):
+        with self.lock:
+            return self.rec_led
+
+
+def pi_lines():
+    if not os.path.isfile(PI_LOG):
+        return []
+    with open(PI_LOG, encoding='utf-8', errors='replace') as f:
+        return f.read().splitlines()
 
 
 def pause(msg):
@@ -77,7 +126,8 @@ def emergency_part(tag, n0, timeout, stream_at):
     sw = wait(lambda: stream_events(eid), 20, step=0.5)
     sid, where = (sw[0]['detail']['stream_id'], sw[0]['type']) if sw else (None, None)
     alive = wait(lambda: stream_alive(sid), 15) if sid else None
-    caption(f'실시간 영상: {where} 때 시작(기대 {stream_at}), '
+    led_on = bool(wait(lambda: WATCH is not None and WATCH.led_is() is True, 10, step=0.2)) if sid else False
+    caption(f'실시간 영상: {where} 때 시작(기대 {stream_at}), rec_led={led_on}, '
             f'{"송출 중 → 윈도우 브라우저에서 http://localhost:8889/" + sid if alive else "MediaMTX 경로 없음"}')
     if found:
         f = found[0]
@@ -97,19 +147,20 @@ def emergency_part(tag, n0, timeout, stream_at):
     end_emergency(tag)
     LAST_END[0] = time.monotonic()
     back = wait(lambda: hb() and hb()['mode'] == HOME[0] and hb()['event_id'] is None, 20)
+    led_off = bool(wait(lambda: WATCH is not None and WATCH.led_is() is False, 10, step=0.2))
     seq = [x['type'] for x in ev_of(eid)]
-    caption(f'순찰 복귀 {"OK" if back else "NG"}. 이벤트: {" → ".join(seq)}')
+    caption(f'순찰 복귀 {"OK" if back else "NG"} (rec_led 소등={led_off}). 이벤트: {" → ".join(seq)}')
     return bool(found and found[0]['type'] == 'person_found' and done and back and 'emergency_ended' in seq
-                and not early and where == stream_at and alive)
+                and not early and where == stream_at and alive and led_on and led_off)
 
 
 def dock_scene():
-    """독 대기 운영 (DEMO_IDLE=dock): 독에 정차(docked) → 낙상 좌표 → 후진 이탈·출동 → 해제 → 다시 독에 정차."""
-    caption('독 대기: 로봇은 평소 거실 벽 독 안에서 렌즈가 벽을 본 채 기다린다')
+    """독 대기 운영 (DEMO_IDLE=dock): HOME 벽 앞 정차(docked) → 낙상 좌표 → 후진 이탈·출동 → 해제 → 다시 정차."""
+    caption('HOME 대기: 로봇은 평소 거실 벽 HOME 마커 앞에서 렌즈가 벽을 본 채 기다린다')
     t0 = time.monotonic()
     d1 = wait(lambda: hb() and hb()['docked'], 180, step=1.0)
     h = hb()
-    caption(f'독 정차 {"OK" if d1 else "NG"} ({time.monotonic() - t0:.0f}초): mode={h["mode"]} docked={h["docked"]} '
+    caption(f'HOME 정차 {"OK" if d1 else "NG"} ({time.monotonic() - t0:.0f}초): mode={h["mode"]} docked={h["docked"]} '
             f'pose={h["pose"]} room={h["room"]}')
     if not d1:
         RESULT['dock'] = False
@@ -123,12 +174,13 @@ def dock_scene():
     post('/mock/command', {'command': 'simulate_mmwave', 'parameters': {'x': A_COORD[0], 'y': A_COORD[1]},
                            'ttl': 30})
     left = wait(lambda: hb() and not hb()['docked'] and hb()['mode'] == 'emergency', 15, step=0.5)
-    caption(f'좌표 수신 → 독에서 후진 이탈 {"OK" if left else "NG"} → 출동')
+    caption(f'좌표 수신 → HOME 에서 후진 이탈 {"OK" if left else "NG"} → 출동')
     ok = emergency_part('dock', n0, 15, 'arrived')
     delete()
     t1 = time.monotonic()
     d2 = wait(lambda: hb() and hb()['docked'] and hb()['mode'] == 'idle', 180, step=1.0)
-    caption(f'해제 뒤 독 복귀 {"OK" if d2 else "NG"} ({time.monotonic() - t1:.0f}초)')
+    h2 = hb() or {}
+    caption(f'해제 뒤 HOME 복귀 {"OK" if d2 else "NG"} ({time.monotonic() - t1:.0f}초): pose={h2.get("pose")}')
     RESULT['dock'] = bool(d1 and left and ok and d2)
     time.sleep(3)
 
@@ -146,6 +198,7 @@ def med_scene():
         RESULT['med'] = False
         return
     n0 = len(events())
+    sp0, pi0 = WATCH.speech_mark(), len(pi_lines())
     spawn(*MED_FIGURE)
     c1 = post('/mock/command', {'command': 'deliver_medication', 'ttl': 30})
     cid1 = c1['command_id']
@@ -158,8 +211,9 @@ def med_scene():
     caption(f'사람 확인·음성 안내 → state=delivered {"OK" if deliv else "NG"} ({t_deliv - t0:.0f}초) → 15초 대기 후 복귀')
     d2 = wait(lambda: (h := hb()) and h.get('docked') and h['mode'] == 'idle', 180, step=1.0)
     dt_back = time.monotonic() - t_deliv
-    keep1 = (hb() or {}).get('medication') == {'command_id': cid1, 'state': 'delivered'}
-    caption(f'15초 대기 + 독 재정차 {"OK" if d2 else "NG"} (전달 후 {dt_back:.0f}초, 상태 유지={keep1})')
+    h_back1 = hb() or {}
+    keep1 = h_back1.get('medication') == {'command_id': cid1, 'state': 'delivered'}
+    caption(f'15초 대기 + HOME 재정차 {"OK" if d2 else "NG"} (전달 후 {dt_back:.0f}초, 상태 유지={keep1}, pose={h_back1.get("pose")})')
     delete()
     ok1 = bool(g1 and deliv and d2 and dt_back >= 15.0 and keep1 and len(events()) == n0)
     if not ok1:
@@ -179,10 +233,15 @@ def med_scene():
                     240, step=0.5)
     caption(f'360° 탐색 후 미발견 → state=person_not_seen {"OK" if not_seen else "NG"} ({time.monotonic() - t2:.0f}초)')
     d3 = wait(lambda: (h := hb()) and h.get('docked') and h['mode'] == 'idle', 180, step=1.0)
-    keep2 = (hb() or {}).get('medication') == {'command_id': cid2, 'state': 'person_not_seen'}
+    h_back2 = hb() or {}
+    keep2 = h_back2.get('medication') == {'command_id': cid2, 'state': 'person_not_seen'}
     no_ev = len(events()) == n0
-    caption(f'미전달 후 독 재정차 {"OK" if d3 else "NG"} (상태 유지={keep2}, 응급 이벤트 없음={no_ev})')
-    RESULT['med'] = bool(ok1 and g2 and not_seen and d3 and keep2 and no_ev)
+    sp_got = [m for m in WATCH.speech_since(sp0) if m == 'med_reminder']
+    pi_got = any('재생(log): med_reminder' in ln for ln in pi_lines()[pi0:])
+    sp_ok = sp_got == ['med_reminder'] and pi_got
+    caption(f'미전달 후 HOME 재정차 {"OK" if d3 else "NG"} (상태 유지={keep2}, 응급 이벤트 없음={no_ev}, '
+            f'med_reminder 1회={sp_ok} [{len(sp_got)}회, pi.log={pi_got}], pose={h_back2.get("pose")})')
+    RESULT['med'] = bool(ok1 and g2 and not_seen and d3 and keep2 and no_ev and sp_ok)
     say(f'med {"OK" if RESULT["med"] else "NG"}')
     time.sleep(3)
 
@@ -205,9 +264,15 @@ def demo1():
 def demo2b():
     caption('데모 2-B · 순찰 중 발견: 침실 바닥에 인형이 쓰러져 있다')
     n0 = len(events())
+    sp0, pi0 = WATCH.speech_mark(), len(pi_lines())
     spawn(*B_FIGURE)
     caption('로봇이 누운 사람을 보고 멈춰 10초 관찰 → 움직임이 없으면 응급')
-    RESULT['2B'] = emergency_part('2B', n0, 150, 'person_found')
+    ok = emergency_part('2B', n0, 150, 'person_found')
+    sp_got = WATCH.speech_since(sp0)
+    pi_disp = any('재생(log): dispatch_notice' in ln for ln in pi_lines()[pi0:])
+    no_dispatch = 'dispatch_notice' not in sp_got and not pi_disp
+    caption(f'출동 음성 고지 없음(경로 B) {"OK" if no_dispatch else "NG"} (speech={sp_got}, pi.log={pi_disp})')
+    RESULT['2B'] = bool(ok and no_dispatch)
     delete()
     time.sleep(3)
 
@@ -216,10 +281,19 @@ def demo2a():
     caption('데모 2-A · mmWave 좌표: 거실 구석에 쓰러짐. 관제 화면 데모 버튼이 좌표를 보낸다')
     spawn(*A_FIGURE)
     n0 = len(events())
+    sp0, pi0 = WATCH.speech_mark(), len(pi_lines())
     post('/mock/command', {'command': 'simulate_mmwave', 'parameters': {'x': A_COORD[0], 'y': A_COORD[1]},
                            'ttl': 30})
     caption(f'좌표 ({A_COORD[0]}, {A_COORD[1]}) 수신 → 순찰 멈춤 → 0.7m 접근점으로 이동해 사람 확인')
-    RESULT['2A'] = emergency_part('2A', n0, 15, 'arrived')
+    ok = emergency_part('2A', n0, 15, 'arrived')
+    sp_disp = [m for m in WATCH.speech_since(sp0) if m == 'dispatch_notice']
+    new_pi = pi_lines()[pi0:]
+    pi_disp = any('재생(log): dispatch_notice' in ln for ln in new_pi)
+    disp_ok = sp_disp == ['dispatch_notice'] and pi_disp
+    caption(f'출동 음성 고지 1회 {"OK" if disp_ok else "NG"} (speech={sp_disp}, pi.log={pi_disp})')
+    for ln in [x for x in new_pi if '재생(log):' in x or '녹화 LED(log):' in x]:
+        say('   pi: ' + ln.split(']: ')[-1])
+    RESULT['2A'] = bool(ok and disp_ok)
     delete()
     time.sleep(3)
 
@@ -328,8 +402,13 @@ def check_scene(tag):
 
 
 def main():
+    global WATCH
     only = sys.argv[1].split(',') if len(sys.argv) > 1 else ['1', '2B', '2A']
     s5.OUT.clear()
+    rclpy.init()
+    WATCH = _TopicWatch()
+    spin_th = threading.Thread(target=rclpy.spin, args=(WATCH,), daemon=True)
+    spin_th.start()
     def ready():
         try:
             h = hb()                     # 순찰 운영은 patrol 이 될 때, 독 운영은 docked 가 될 때 (NAV2 준비 전엔 둘 다 idle)
@@ -343,6 +422,8 @@ def main():
         say('준비 안 됨: 먼저 bash tools/sim/demo.sh up (다른 터미널에서 돌고 있으면 끝날 때까지 기다림)')
         sys.exit(1)
     HOME[0] = 'idle' if hb().get('docked') else 'patrol'
+    wait(lambda: WATCH.count_publishers('/tb3/speech') >= 1 and WATCH.count_publishers('/tb3/rec_led') >= 1,
+         5.0, step=0.1)
     say(f'로봇 {"순찰" if HOME[0] == "patrol" else "독 대기 운영"} 중 OK')
     names = {'1': '데모 1 평상시', '2B': '데모 2-B 순찰 중 발견', '2A': '데모 2-A mmWave 좌표', 'door': '검증 문틀',
              'dock': '독 대기 → 출동 → 복귀', 'med': '복약 배달 (전달·미발견)',
@@ -357,6 +438,9 @@ def main():
     say(f'=== 결과 {RESULT}')
     with open(os.path.join(s5.S, 'demo_scenario.txt'), 'w', encoding='utf-8') as f:
         f.write('\n'.join(s5.OUT) + '\n')
+    rclpy.try_shutdown()
+    spin_th.join(timeout=2.0)
+    WATCH.destroy_node()
 
 
 if __name__ == '__main__':

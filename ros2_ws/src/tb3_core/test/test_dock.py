@@ -490,3 +490,109 @@ def test_steer_helpers():
     r[60] = 0.05
     r[61] = 0.30
     assert sector_min(r, 0.0, 2 * math.pi / n, 45.0, 100.0, min_range=0.12) == 0.30
+
+
+def test_front_wall_angle_and_marker_lateral_offset():
+    """평평한 정면 벽 라이다 각도 추정과 회전 불변 마커 옆 오차 계산을 검증한다."""
+    from tb3_core.dock import front_wall_angle, marker_lateral_offset
+
+    n = 360
+    inc = 2.0 * math.pi / n
+
+    def wall_scan(dist_perp: float, robot_turn_ccw: float) -> list[float]:
+        # 벽 수직 방향에서 로봇이 왼쪽(CCW)으로 robot_turn_ccw 만큼 돌아간 상태의 스캔:
+        # 광선 방향 a(로봇 기준)는 벽 법선 기준 (a + robot_turn_ccw) → r = dist_perp / cos(a + robot_turn_ccw)
+        out = [3.0] * n
+        for i in range(n):
+            a = i * inc
+            a_w = math.atan2(math.sin(a), math.cos(a))
+            if abs(a_w) <= math.radians(40.0):
+                c = math.cos(a_w + robot_turn_ccw)
+                if c > 0.2:
+                    out[i] = dist_perp / c
+        return out
+
+    # 1) 정면 수직 → 0 rad
+    assert front_wall_angle(wall_scan(0.45, 0.0), 0.0, inc) == pytest.approx(0.0, abs=1e-4)
+    # 2) 로봇이 왼쪽(+15°)으로 돌아감 → 오른쪽(-15°)으로 돌려야 벽에 수직
+    assert front_wall_angle(wall_scan(0.45, math.radians(15.0)), 0.0, inc) == pytest.approx(
+        -math.radians(15.0), abs=1e-3
+    )
+    # 3) 로봇이 오른쪽(-20°)으로 돌아감 → 왼쪽(+20°)으로 돌려야 벽에 수직
+    assert front_wall_angle(wall_scan(0.45, math.radians(-20.0)), 0.0, inc) == pytest.approx(
+        math.radians(20.0), abs=1e-3
+    )
+
+    # 4) 평평한 벽이 아닌 V자/계단 장애물은 RMS 잔차 초과로 None 반환
+    jagged = wall_scan(0.45, 0.0)
+    for k in range(0, 15, 2):
+        jagged[k] += 0.12
+    assert front_wall_angle(jagged, 0.0, inc) is None
+
+    # 5) marker_lateral_offset: 중심선 위에 서서 고개만 +25° 돌린 경우 lat == 0 이어야 함
+    d = 0.50
+    turn_ccw = math.radians(25.0)
+    heading_err = -turn_ccw
+    # 중심선 위 로봇에서 본 마커 좌표: bx = d cos(25°), by = -d sin(25°) (오른쪽에 보임)
+    bx = d * math.cos(turn_ccw)
+    by = -d * math.sin(turn_ccw)
+    assert marker_lateral_offset(bx, by, heading_err) == pytest.approx(0.0, abs=1e-9)
+
+    # 실제로 중심선보다 왼쪽으로 +0.12m 치우친 채 +20° 돌아간 경우 → 정확히 +0.12m 복원
+    true_lat = 0.12
+    turn2 = math.radians(20.0)
+    # 월드 좌표: 마커 (0, 0), 벽 법선 -y. 로봇 위치 (-true_lat, -d), 로봇 yaw = 90° + turn2
+    rx, ry, ryaw = -true_lat, -d, math.pi / 2.0 + turn2
+    # 로봇 좌표계로 본 마커 벡터: R(-ryaw) * (0 - rx, 0 - ry)
+    dx_w, dy_w = -rx, -ry
+    bx2 = dx_w * math.cos(ryaw) + dy_w * math.sin(ryaw)
+    by2 = -dx_w * math.sin(ryaw) + dy_w * math.cos(ryaw)
+    assert marker_lateral_offset(bx2, by2, -turn2) == pytest.approx(true_lat, abs=1e-9)
+
+def test_wall_heading_hold_hysteresis():
+    """정차 중 방향 유지: start_tol 을 넘어야 돌기 시작하고, stop_tol 안으로 들어와야 멈춘다. 벽을 못 보면 멈춘다."""
+    from tb3_core.dock import WallHeadingHold
+
+    h = WallHeadingHold(start_tol=0.06, stop_tol=0.02)
+    assert h.update(0.05) == (False, None)          # 허용치 안: 안 돎
+    assert h.update(0.08) == (True, 'start')
+    assert h.update(0.04) == (True, None)           # 0.06 안으로 들어와도 0.02 전까지는 계속
+    assert h.update(-0.015) == (False, 'stop')
+    assert h.update(-0.05) == (False, None)         # 반대쪽 잡음도 start_tol 안이면 무시
+    assert h.update(0.07) == (True, 'start')
+    assert h.update(None) == (False, 'stop')        # 벽 못 봄 → 멈춤
+    assert h.update(None) == (False, None)
+
+
+def test_hold_sector_reduces_wall_angle_noise():
+    """정차 거리(라이다~벽 0.16m)에서 라이다 잡음 1cm 일 때 80° 섹터가 30° 섹터보다 각도 추정이 훨씬 안정적이다
+    (12/15 시뮬: 30° 에서 ±0.1rad 흔들려 보정이 진동)."""
+    import random
+    from tb3_core.dock import front_wall_angle
+
+    n = 360
+    inc = 2.0 * math.pi / n
+    rng = random.Random(0)
+
+    def noisy_scan():
+        out = [3.0] * n
+        for i in range(n):
+            a = math.atan2(math.sin(i * inc), math.cos(i * inc))
+            if abs(a) <= math.radians(50.0):
+                out[i] = 0.16 / math.cos(a) + rng.gauss(0.0, 0.01)
+        return out
+
+    def spread(sector):
+        errs = []
+        for _ in range(200):
+            e = front_wall_angle(noisy_scan(), 0.0, inc, sector_deg=sector, min_range=0.12)
+            if e is not None:
+                errs.append(e)
+        m = sum(errs) / len(errs)
+        return math.sqrt(sum((e - m) ** 2 for e in errs) / len(errs)), len(errs)
+
+    sd30, n30 = spread(30.0)
+    sd80, n80 = spread(80.0)
+    assert n80 >= 190
+    assert sd80 < 0.02                    # 80°: start_tol 0.06 의 1/3 미만 → 잡음으로 보정이 켜지지 않음
+    assert sd80 < sd30 / 2
