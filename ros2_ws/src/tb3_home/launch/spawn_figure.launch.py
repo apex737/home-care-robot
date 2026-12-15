@@ -9,7 +9,7 @@
   yaw  : standing 이면 얼굴이 보는 방향, lying_* 이면 머리가 향하는 방향 (rad, +x=0, 반시계 +)
   예) 로봇이 (0,0)에서 +x 를 보고 있을 때
       lying_side yaw:=1.57  → 몸이 화면 가로, 머리 왼쪽 (옆에서 본 누운 사람, 인식 쉬움)
-      lying_back yaw:=3.14  → 머리가 카메라 쪽 (단축, 고정 시점으로는 인식 0%)
+      lying_back yaw:=3.14  → 머리가 카메라 쪽 (단축, 시뮬 마네킹은 sitting 오판)
       lying_back yaw:=0     → 발이 카메라 쪽 ('서 있음'으로 오판되던 자세)
 치우기: ros2 service call /delete_entity gazebo_msgs/srv/DeleteEntity "{name: figure}"
 """
