@@ -231,6 +231,7 @@ class RobotNode(Node):
         self.mode = 'idle'
         self.sub = 'patrolling'   # mode=patrol 일 때: patrolling / observing / repositioning
         self.event_id = None      # 응급 중에만
+        self._person_found_eid = None   # person_found 를 보낸 사고의 event_id (heartbeat detected 낮춤 해제)
         self.incident = None
         self.robot_id, self.map_id, self.tz_name = g('robot_id'), g('map_id'), g('timezone')
 
@@ -239,6 +240,8 @@ class RobotNode(Node):
         self.cmds = CommandTracker(handlers={'simulate_mmwave': self._cmd_simulate_mmwave,
                                              'check_resident': self._cmd_check_resident,
                                              'deliver_medication': self._cmd_deliver_medication,
+                                             # 서버 명령 이름 (12/15 서버 회신). 동작은 deliver_medication 과 같다
+                                             'medication_reminder': self._cmd_deliver_medication,
                                              'end_emergency': self._cmd_end_emergency},
                                    guard=self._command_guard, tz=g('timezone'), logger=self.get_logger().info)
         token = os.environ.get('TB3_SERVER_TOKEN', g('token'))
@@ -622,10 +625,21 @@ class RobotNode(Node):
 
     def _person(self):
         """heartbeat person 필드. 비전 노드가 없거나 관찰이 오래됐으면 관찰 불가(detected=null).
-        person.room: 사람 박스 아래점을 바닥에 투영한 위치의 방. 투영이 안 되면(가구 위 등) 로봇이 있는 방."""
+        person.room: 사람 박스 아래점을 바닥에 투영한 위치의 방. 투영이 안 되면(가구 위 등) 로봇이 있는 방.
+        12/15 서버 회신 (interface_memo I절):
+          - HOME 정차 중에는 카메라가 벽을 보므로 관찰 불가(detected=null, unavailable)
+          - 응급 중 그 사고의 person_found 를 보내기 전에는 detected=true 를 false 로 낮춘다
+            (관제의 사고 상세 '사람 없음'과 로봇 카드 '누워 있음'이 어긋나지 않게. 발견은 이벤트가 정본)"""
+        if self.docked:
+            return person_unavailable()
         o = self._fresh_obs()
         if o is None:
             return person_unavailable()
+        if (self.mode == 'emergency' and o.get('detected')
+                and self._person_found_eid != self.event_id):
+            return {'detected': False, 'confidence': None, 'room': None, 'posture': 'unknown',
+                    'activity': 'unknown', 'observation_quality': o.get('observation_quality', 'unavailable'),
+                    'observed_at': o.get('observed_at')}
         pose = self.nav.pose()
         room = None
         if o.get('detected'):
@@ -1415,7 +1429,9 @@ class RobotNode(Node):
         detail = {'reason': 'robot_restarted'}
         if streaming:
             detail['stream_id'] = self.event_id
-        self._event('assessment_updated', {'target': target, 'detail': detail}, pose)
+        # 서버는 assessment_updated 에 evidence 를 필수로 요구한다(없으면 400). 재시작 직후라 관찰이 없으므로 unknown
+        unknown = {'posture': 'unknown', 'surface': 'unknown', 'activity': 'unknown', 'voice_response': 'unknown'}
+        self._event('assessment_updated', {'target': target, 'evidence': unknown, 'detail': detail}, pose)
         self.get_logger().warning(f'*** 응급 {self.event_id} 이어 감 (재시작, severity={self.severity}, '
                                   f'다음 message {inc.nn + 1:02d}, 사진 {"끝남" if self.photo_done else "다시"}, '
                                   f'영상 {"송출" if streaming else "없음"}) → {self._fmt(target)} 로 다시 접근')
@@ -1519,6 +1535,8 @@ class RobotNode(Node):
         self.events.enqueue(body)
         if type_ == 'capture_done':
             self.photo_done = True
+        if type_ == 'person_found':
+            self._person_found_eid = self.event_id   # 이 사고에서 사람 확인 → heartbeat detected 를 그대로 보냄
         self._save_incident()
         self.get_logger().info(f'[응급 {self.event_id}] 이벤트 {type_} {body["message_id"]} '
                                f'{json.dumps(fields.get("detail") or fields.get("evidence"), ensure_ascii=False)}')
@@ -1661,6 +1679,9 @@ class RobotNode(Node):
         if not self.nav._client.server_is_ready():
             return FAILED, 'nav2_unavailable'
         cid = resp.get('command_id')
+        prm = resp.get('parameters') or {}
+        if prm:   # 서버 medication_reminder 의 job_id·medication_name 등. 로봇은 설정된 할머니 자리로 가므로 기록만
+            self.get_logger().info(f'[복약 {cid}] {resp.get("command")} parameters {json.dumps(prm, ensure_ascii=False)}')
         self.mode = 'idle'
         self.med = MedicationFlow(cid, self.rooms.med_spot, cfg=self.mcfg, wait_undock=True)
         self._med_spinning = False

@@ -22,6 +22,7 @@ MEDICATION_STATES = ('delivering', 'delivered', 'person_not_seen', 'aborted')
 
 COMPLETED = 'completed'
 FAILED = 'failed'
+ERROR_MAX_LEN = 100                # 서버 command_result.error 최대 길이
 _KEEP = object()
 
 
@@ -97,7 +98,7 @@ class HeartbeatBuilder:
 class CommandTracker:
     """서버 명령 처리 규칙
     - 같은 command_id 는 한 번만 실행 (서버는 결과를 받을 때까지 같은 명령을 계속 실어 보냄)
-    - expires_at 이 지난 명령은 무시
+    - expires_at 이 지난 명령은 실행하지 않고 failed(expired) 로 보고 (12/15 서버 회신, interface_memo I절)
     - 결과 {command_id, status, error} 는 서버가 ack_command_id 로 확인해 줄 때까지 매 heartbeat 에 다시 보고
     - guard(command) 가 오류 문자열을 돌려주면 실행하지 않고 failed(그 오류). 응급 중 거절(busy_emergency)에 사용
     - handlers 에 없는 명령은 failed(unsupported_command)
@@ -136,13 +137,13 @@ class CommandTracker:
         self._remember(cid)
 
         exp = parse_iso(resp.get('expires_at'))
-        if exp is not None and datetime.now(self.tz) > exp:
-            self.log(f'만료된 명령 무시: {cid} {command} (expires_at {resp.get("expires_at")})')
-            return None
-
+        expired = exp is not None and datetime.now(self.tz) > exp
         fn = self.handlers.get(command)
-        blocked = self.guard(command) if self.guard else None
-        if blocked:
+        blocked = self.guard(command) if self.guard and not expired else None
+        if expired:
+            status, error = FAILED, 'expired'
+            self.log(f'만료된 명령: {cid} {command} (expires_at {resp.get("expires_at")}) → 실행 안 함')
+        elif blocked:
             status, error = FAILED, blocked
         elif fn is None:
             status, error = FAILED, 'unsupported_command'
@@ -150,7 +151,10 @@ class CommandTracker:
             try:
                 status, error = fn(resp)
             except Exception as e:      # 핸들러 버그가 heartbeat 루프를 죽이지 않게
-                status, error = FAILED, f'handler_error: {e}'
+                self.log(f'명령 {cid} {command} 처리 중 오류: {type(e).__name__}: {e}')
+                status, error = FAILED, 'internal_error'   # 자세한 내용은 로그에만 (서버는 정해진 코드만 표시)
+        if error is not None:
+            error = str(error)[:ERROR_MAX_LEN]   # 서버 제한 100자. 넘으면 heartbeat 전체가 400
         self._unacked = {'command_id': cid, 'status': status, 'error': error}
         self.log(f'명령 {cid} {command} → {status}{" (" + error + ")" if error else ""}')
         return resp

@@ -33,6 +33,7 @@ import json
 import os
 import re
 import struct
+import statistics
 from email.parser import BytesParser
 from email.policy import HTTP
 import threading
@@ -56,6 +57,7 @@ def now():
 class State:
     def __init__(self):
         self.lock = threading.Lock()
+        self.wake_runs = {}
         self.boots = {}          # boot_id → {first_seq, last_seq, count, gaps, out_of_order, ...}
         self.last_rx = None      # 마지막 heartbeat 수신 monotonic
         self.intervals = []      # 연속 수신 간격(초), 같은 boot_id 안에서
@@ -388,17 +390,67 @@ def handle_heartbeat(b):
     return resp
 
 
+def replay_wake(req):
+    """한 회차의 가상 아침을 재생한다. 명령 만료에는 실제 서버 시계를 쓴다."""
+    def minute(value):
+        if not isinstance(value, str) or not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', value):
+            raise ValueError('expected HH:MM')
+        return int(value[:2]) * 60 + int(value[3:])
+
+    def clock(m):
+        return f'{m // 60:02d}:{m % 60:02d}'
+
+    if not isinstance(req, dict) or not isinstance(req.get('run_id'), str) or not req['run_id'].strip():
+        raise ValueError('run_id required')
+    history = req['first_activity']
+    if not isinstance(history, list) or len(history) != 14:
+        raise ValueError('expected 14 morning activity times')
+    samples = [minute(t) for t in history]
+    if max(samples) >= 720:
+        raise ValueError('morning times only')
+    avg, std = statistics.mean(samples), statistics.pstdev(samples)
+    limit = avg + max(60, 3 * std)
+    if not isinstance(req['timeline'], list):
+        raise ValueError('timeline must be a list')
+    times = [minute(t) for t in req['timeline']]
+    if not times or times != sorted(set(times)) or times[-1] >= 720:
+        raise ValueError('expected increasing morning timeline')
+    wake = minute(req['today_first_activity']) if req['today_first_activity'] is not None else None
+    if wake is not None and wake >= 720:
+        raise ValueError('morning times only')
+    frames = []
+    for t in times:
+        state = 'awake' if wake is not None and wake <= t else 'delayed' if t > limit else 'waiting'
+        frames.append(dict(time=clock(t), state=state, delay_min=round(t - avg)))
+        if state != 'waiting':
+            break
+    result = dict(mean=clock(round(avg)), std_min=round(std, 2), threshold_min=round(limit, 2),
+                  first_eligible=clock(int(limit) + 1) if limit < 719 else None,
+                  frames=frames, command_id=None)
+    if state == 'delayed':
+        with S.lock:
+            key = req['run_id']
+            if key not in S.wake_runs:
+                S.wake_runs[key] = add_command_locked({'command': 'check_resident', 'ttl': 30})['command_id']
+            result['command_id'] = S.wake_runs[key]
+    return result
+
+
 def add_command(req):
     with S.lock:
-        S.cmd_seq += 1
-        ttl = float(req.get('ttl', 60))
-        eid = S.current_event if req.get('event_id') == 'current' else req.get('event_id')
-        c = {'command_id': f'cmd-{S.cmd_seq:03d}', 'command': req['command'],
-             'event_id': eid, 'parameters': req.get('parameters', {}),
-             'expires_at': (now() + timedelta(seconds=ttl)).isoformat(timespec='seconds'),
-             'state': 'pending', 'error': None}
-        S.commands.append(c)
-        save_state()
+        return add_command_locked(req)
+
+
+def add_command_locked(req):
+    S.cmd_seq += 1
+    ttl = float(req.get('ttl', 60))
+    eid = S.current_event if req.get('event_id') == 'current' else req.get('event_id')
+    c = {'command_id': f'cmd-{S.cmd_seq:03d}', 'command': req['command'],
+         'event_id': eid, 'parameters': req.get('parameters', {}),
+         'expires_at': (now() + timedelta(seconds=ttl)).isoformat(timespec='seconds'),
+         'state': 'pending', 'error': None}
+    S.commands.append(c)
+    save_state()
     log(f'명령 등록 {c["command_id"]} {c["command"]} {c["parameters"]} (ttl {ttl:.0f}s)')
     return c
 
@@ -418,6 +470,7 @@ def status():
                 'p99': round(iv[min(len(iv) - 1, int(len(iv) * 0.99))], 3), 'max': round(iv[-1], 3)},
             'last_heartbeat': S.last_hb,
             'commands': S.commands,
+            'wake_runs': S.wake_runs,
             'events': S.events, 'captures': S.captures, 'current_event': S.current_event,
             'duplicates': S.duplicates,
             'fault': {'mode': S.fault['mode'], 'paths': S.fault['paths'],
@@ -465,10 +518,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         raw = self._body()
-        if self.path == '/mock/command':
+        if self.path in ('/mock/command', '/mock/wake'):
             try:
-                return self._send(200, add_command(json.loads(raw)))
-            except (ValueError, KeyError) as e:
+                action = replay_wake if self.path == '/mock/wake' else add_command
+                return self._send(200, action(json.loads(raw)))
+            except (ValueError, KeyError, TypeError) as e:
                 return self._send(400, {'error': str(e)})
         if self.path == '/mock/fault':
             try:

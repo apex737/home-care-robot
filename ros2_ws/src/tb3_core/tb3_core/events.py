@@ -18,11 +18,16 @@ message_id = {event_id}-{nn}, 사고 안에서 01 부터. 같은 message_id 재�
     (큐는 SQLite 라 그동안 프로세스가 죽어도 남고, 다시 켜면 남은 것부터 순서대로 보낸다)
   - 400·401·403·409: 재시도해도 같은 결과 → 기록하고 버림(운영자 확인)
   - 순서 보장: 앞 이벤트가 ACK 될 때까지 뒤 이벤트는 기다린다 (타임라인 순번)
+  - 시작이 안 된 사고의 이벤트는 버린다 (12/15, interface_memo I절): emergency_started 가 거절(400 등)되면
+    같은 event_id 의 뒤 이벤트를 보내지 않고 버린다. 서버는 사고가 없으니 422 만 돌려주고, 순서 보장 때문에
+    그 뒤의 다른 사고 이벤트까지 영영 막히기 때문. 재시작으로 거절 기록을 잃은 경우를 위해 같은 이벤트가
+    422 를 unknown_event_limit_sec(60초) 넘게 받아도 버린다.
   - 같은 message_id 재전송은 서버가 중복 저장하지 않는다 (ACK 응답이 오는 길에 끊기면 같은 이벤트를 또 보냄)
 """
 import json
 import os
 import threading
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -104,7 +109,7 @@ class Incident:
 
 class EventSender:
     def __init__(self, url, token, outbox, timeout_sec=2.0, logger=None, on_ack=None,
-                 immediate_retries=3, backoff_max=10.0, on_link=None):
+                 immediate_retries=3, backoff_max=10.0, on_link=None, unknown_event_limit_sec=60.0):
         self.url = url
         self.box = outbox
         self.on_link = on_link                # on_link() — 실패하던 전송이 다시 성공함 (사진 큐 깨우기용)
@@ -113,6 +118,8 @@ class EventSender:
         self.on_ack = on_ack                  # on_ack(body) — 전송 스레드에서 불림. 가벼운 일만
         self.immediate_retries = immediate_retries
         self.backoff_max = backoff_max
+        self.unknown_event_limit_sec = unknown_event_limit_sec
+        self.dead_events = set()              # 시작 이벤트가 거절된 event_id → 뒤 이벤트는 버림
         self._session = requests.Session()
         self._session.headers.update({'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'})
         self._wake = threading.Event()
@@ -155,7 +162,7 @@ class EventSender:
         return 'drop', f'HTTP {r.status_code}'
 
     def _run(self):
-        tries, wait = 0, 1.0
+        tries, wait, first_422 = 0, 1.0, None
         cur = None
         while not self._stop.is_set():
             row = self.box.peek('event')
@@ -164,8 +171,13 @@ class EventSender:
                 self._wake.clear()
                 continue
             if row.key != cur:
-                cur, tries, wait = row.key, 0, 1.0
+                cur, tries, wait, first_422 = row.key, 0, 1.0, None
             body = json.loads(row.body)
+            if body.get('event_id') and body.get('event_id') in self.dead_events:
+                self.box.remove(row.key, 'dropped')
+                self.stats['dropped'] += 1
+                self.log('warn', f'이벤트 {row.key} 버림: 사고 시작({body.get("event_id")})이 서버에 없음')
+                continue
             res, why = self._post(body)
             tries += 1
             self.box.tried(row.key)
@@ -186,10 +198,17 @@ class EventSender:
                     except Exception as e:  # noqa: BLE001
                         self.log('warn', f'on_ack 오류: {e}')
                 continue
+            if res == 'retry' and why.startswith('HTTP 422'):
+                now = time.monotonic()
+                first_422 = first_422 if first_422 is not None else now
+                if now - first_422 > self.unknown_event_limit_sec:
+                    res, why = 'drop', f'{why} {self.unknown_event_limit_sec:.0f}초 넘게 계속 (사고가 서버에 없음)'
             if res == 'drop':
                 self.box.remove(row.key, 'dropped')
                 self.stats['dropped'] += 1
                 self.log('warn', f'이벤트 {row.key} 거절, 재시도 안 함: {why}')
+                if body.get('event_id') and (body.get('type') == 'emergency_started' or why.startswith('HTTP 422')):
+                    self.dead_events.add(body['event_id'])
                 continue
             if tries <= self.immediate_retries:
                 self._stop.wait(0.3)

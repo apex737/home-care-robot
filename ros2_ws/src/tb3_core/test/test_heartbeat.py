@@ -85,12 +85,15 @@ def test_command_executes_once_and_reports_until_ack():
     assert c.result_to_report() is None
 
 
-def test_expired_command_ignored():
+def test_expired_command_reported_failed():
+    # 12/15 서버 회신: 만료 명령은 실행하지 않고 failed(expired) 로 보고 (가드보다 먼저)
     calls = []
-    c = CommandTracker(handlers={'simulate_mmwave': lambda cmd: calls.append(1) or ('completed', None)})
+    c = CommandTracker(handlers={'simulate_mmwave': lambda cmd: calls.append(1) or ('completed', None)},
+                       guard=lambda cmd: 'busy_emergency')
     c.on_response({'command_id': 'cmd-002', 'command': 'simulate_mmwave',
                    'expires_at': '2020-01-01T00:00:00+09:00', 'parameters': {'x': 1, 'y': 2}})
-    assert calls == [] and c.result_to_report() is None
+    assert calls == []
+    assert c.result_to_report() == {'command_id': 'cmd-002', 'status': 'failed', 'error': 'expired'}
 
 
 def test_expires_at_with_z_suffix():
@@ -106,7 +109,13 @@ def test_unsupported_and_handler_error():
     assert c.result_to_report() == {'command_id': 'a', 'status': 'failed', 'error': 'unsupported_command'}
     c.on_response({'command_id': 'b', 'command': 'boom', 'expires_at': future()})
     r = c.result_to_report()
-    assert r['command_id'] == 'b' and r['status'] == 'failed' and r['error'].startswith('handler_error')
+    assert r == {'command_id': 'b', 'status': 'failed', 'error': 'internal_error'}   # 예외 내용은 로그에만
+
+
+def test_error_is_cut_to_100_chars():
+    c = CommandTracker(handlers={'x': lambda cmd: ('failed', 'e' * 300)})
+    c.on_response({'command_id': 'c', 'command': 'x', 'expires_at': future()})
+    assert len(c.result_to_report()['error']) == 100
 
 
 def test_docked_field():

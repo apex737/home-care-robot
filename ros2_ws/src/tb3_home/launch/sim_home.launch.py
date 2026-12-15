@@ -23,7 +23,7 @@ from launch_ros.actions import Node
 CAMERA = {'width': 640, 'height': 480, 'horizontal_fov': 0.942, 'update_rate': 10}
 
 
-def pi_camera_sdf(src):
+def pi_camera_sdf(src, tray=None):
     """waffle model.sdf 의 camera 센서 값만 바꾼 사본 경로 (원본 패키지는 건드리지 않음)."""
     s = open(src).read()
     i = s.index('<sensor name="camera"')
@@ -31,10 +31,13 @@ def pi_camera_sdf(src):
     cam = s[i:j]
     for tag, val in CAMERA.items():
         cam = re.sub(rf'<{tag}>[^<]*</{tag}>', f'<{tag}>{val}</{tag}>', cam, count=1)
-    out = os.path.join(tempfile.gettempdir(), 'tb3_waffle_picam.sdf')
-    with open(out, 'w') as f:
-        f.write(s[:i] + cam + s[j:])
-    return out
+    sdf = s[:i] + cam + s[j:]
+    if tray:
+        from tb3_home.tray import mount
+        sdf = mount(sdf, tray)
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.sdf', delete=False) as f:
+        f.write(sdf)
+    return f.name
 
 
 def generate_launch_description():
@@ -43,7 +46,8 @@ def generate_launch_description():
     tb3_gazebo = get_package_share_directory('turtlebot3_gazebo')
     tb3_launch = os.path.join(tb3_gazebo, 'launch')
     model = os.environ.get('TURTLEBOT3_MODEL', 'waffle')
-    robot_sdf = pi_camera_sdf(os.path.join(tb3_gazebo, 'models', f'turtlebot3_{model}', 'model.sdf'))
+    tray = os.path.join(pkg_home, 'models', 'tray') if os.getenv('DEMO_TRAY') == '1' else None
+    robot_sdf = pi_camera_sdf(os.path.join(tb3_gazebo, 'models', f'turtlebot3_{model}', 'model.sdf'), tray)
     # 마네킹 등 우리 모델(model://mannequin_175)을 Gazebo 가 찾도록
     model_path = os.path.join(pkg_home, 'models') + ':' + os.environ.get('GAZEBO_MODEL_PATH', '')
 
@@ -52,6 +56,8 @@ def generate_launch_description():
     use_sim_time = LaunchConfiguration('use_sim_time', default='true')
 
     return LaunchDescription([
+        *([Node(package='tb3_home', executable='tray_scan', output='screen',
+                parameters=[{'use_sim_time': use_sim_time}])] if tray else []),
         # 실물과 같은 모델로 고정 (셸에서 깜빡해도 안전하게)
         SetEnvironmentVariable('TURTLEBOT3_MODEL', model),
         # 온라인 모델 DB 조회 끄기 (WSL 등에서 시작이 수십 초~무한 대기하는 원인)

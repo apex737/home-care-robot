@@ -21,7 +21,7 @@ from ament_index_python.packages import get_package_share_directory
 
 S = os.environ.get('TB3_SIM_OUT', os.path.expanduser('~/tb3_sim_out'))
 ROBOT_LOG = f'{S}/ros_logs/robot.log'
-MOCK = 'http://127.0.0.1:8080'
+MOCK = os.environ.get('TB3_SIM_MOCK', 'http://127.0.0.1:8080')
 OUT = []
 T0 = time.monotonic()
 

@@ -114,6 +114,32 @@ def test_sender_drops_409_without_retry():
     srv.httpd.shutdown()
 
 
+def test_sender_drops_rest_of_incident_when_start_rejected():
+    # 12/15: 시작 이벤트가 400 이면 같은 사고의 뒤 이벤트는 보내지 않고 버리고, 다른 사고는 막히지 않는다
+    srv = _Srv([400])
+    s = EventSender(srv.url, 't', Outbox(':memory:'), timeout_sec=1.0)
+    s.enqueue({'event_id': 'evt-a', 'message_id': 'evt-a-01', 'type': 'emergency_started'})
+    s.enqueue({'event_id': 'evt-a', 'message_id': 'evt-a-02', 'type': 'arrived'})
+    s.enqueue({'event_id': 'evt-b', 'message_id': 'evt-b-01', 'type': 'emergency_started'})
+    assert _wait(lambda: s.is_acked('evt-b-01'))
+    assert [m for m, c in srv.got] == ['evt-a-01', 'evt-b-01'] and s.stats['dropped'] == 2
+    s.close()
+    srv.httpd.shutdown()
+
+
+def test_sender_drops_after_long_422():
+    # 재시작으로 거절 기록을 잃은 경우: 같은 이벤트가 422 를 제한 시간 넘게 받으면 버리고 그 사고도 버림
+    srv = _Srv([422] * 100)
+    s = EventSender(srv.url, 't', Outbox(':memory:'), timeout_sec=1.0, backoff_max=0.2,
+                    unknown_event_limit_sec=0.5)
+    s.enqueue({'event_id': 'evt-a', 'message_id': 'evt-a-02', 'type': 'arrived'})
+    s.enqueue({'event_id': 'evt-a', 'message_id': 'evt-a-03', 'type': 'person_found'})
+    assert _wait(lambda: s.pending() == 0)
+    assert 'evt-a-03' not in [m for m, c in srv.got] and s.stats['dropped'] == 2
+    s.close()
+    srv.httpd.shutdown()
+
+
 # ---------------------------------------------------------------- 명령: 응급 중 거절
 def _cmd(cid, command, **kw):
     return {'command_id': cid, 'command': command,

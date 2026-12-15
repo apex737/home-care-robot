@@ -16,6 +16,9 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
+
+from floor_report import floor_report, open_watch
 
 import rclpy
 from rclpy.node import Node
@@ -93,12 +96,17 @@ def caption(text):
     say(f'[자막] {text}')
 
 
-def stream_alive(sid):
+def stream_path(sid):
     try:
         with urllib.request.urlopen('http://127.0.0.1:9997/v3/paths/list', timeout=2) as r:
-            return any(it.get('name') == sid and it.get('ready') for it in json.loads(r.read()).get('items', []))
-    except OSError:
-        return None
+            return next((it for it in json.loads(r.read()).get('items', []) if it.get('name') == sid), {})
+    except (OSError, ValueError):
+        return {}
+
+
+def stream_alive(sid):
+    path = stream_path(sid)
+    return bool(path.get('ready') or path.get('online'))
 
 
 def stream_events(eid):
@@ -110,7 +118,7 @@ def ev_of(eid):
     return [e for e in events() if e.get('event_id') == eid]
 
 
-def emergency_part(tag, n0, timeout, stream_at):
+def emergency_part(tag, n0, timeout, stream_at, evidence=None):
     """emergency_started 를 기다렸다가 사람 확인·사진·영상·해제·순찰 복귀까지. 통과 여부를 돌려준다.
     stream_at: 영상 송출을 시작해야 하는 이벤트 type (interface H절: 2B=person_found, 2A=arrived)"""
     st = wait(lambda: [e for e in events()[n0:] if e['type'] == 'emergency_started'], timeout, step=0.5)
@@ -122,7 +130,22 @@ def emergency_part(tag, n0, timeout, stream_at):
     early = bool((e.get('detail') or {}).get('stream_id'))
     caption(f'응급 시작 {eid}: source={e["source"]}, severity={e["severity"]} → 관제 화면 알림'
             f'{" (NG: 출동 때 stream_id)" if early else " (영상은 아직 없음)"}')
-    found = wait(lambda: [x for x in ev_of(eid) if x['type'] in ('person_found', 'person_not_found')], 150, step=0.5)
+    def observed():
+        history = ev_of(eid)
+        if evidence:
+            evidence.observe(history)
+        return [x for x in history if x['type'] in ('person_found', 'person_not_found')]
+    if evidence:
+        wait(lambda: observed() or stream_events(eid), 90, step=0.5)
+        if stream_events(eid) and wait(lambda: stream_alive(eid), 10):
+            url = 'http://localhost:8889/' + eid + '/'
+            caption('첫 관찰 위치부터 실시간 송출 · ' + url)
+            if INTERACTIVE:
+                open_watch(url)
+    found = wait(observed, 150, step=0.5)
+    if evidence and found and found[0]['type'] == 'person_found':
+        evidence.snapshot('found')
+        caption('시점을 바꿔 사람 발견')
     sw = wait(lambda: stream_events(eid), 20, step=0.5)
     sid, where = (sw[0]['detail']['stream_id'], sw[0]['type']) if sw else (None, None)
     alive = wait(lambda: stream_alive(sid), 15) if sid else None
@@ -183,6 +206,40 @@ def dock_scene():
     caption(f'해제 뒤 HOME 복귀 {"OK" if d2 else "NG"} ({time.monotonic() - t1:.0f}초): pose={h2.get("pose")}')
     RESULT['dock'] = bool(d1 and left and ok and d2)
     time.sleep(3)
+
+
+def occluded_scene():
+    from occlusion import scene
+    RESULT['occluded'] = False
+    if not wait(lambda: (hb() or {}).get('docked'), 150, step=1):
+        say('HOME 정차 필요 · DEMO_IDLE=dock')
+        return
+    time.sleep(max(0, 65 - (time.monotonic() - LAST_END[0])))
+    models = []
+    evidence = scene.Evidence(WATCH, s5.S, caption)
+    n0 = len(events())
+    try:
+        scene.place_shelf()
+        models.append('shelf')
+        if not spawn(*scene.FIGURE):
+            return
+        models.append('figure')
+        time.sleep(3)
+        caption('책장 뒤 바닥에 인형 배치 · 로봇 카메라로 직접 탐색')
+        pause('mmWave 모의 좌표 출동')
+        n0 = len(events())
+        post('/mock/command', {'command': 'simulate_mmwave',
+             'parameters': {'x': A_COORD[0], 'y': A_COORD[1]}, 'ttl': 30})
+        ok = emergency_part('occluded', n0, 20, 'arrived', evidence)
+    finally:
+        for name in reversed(models):
+            delete(name)
+        history = events()[n0:]
+        eid = next((e['event_id'] for e in history if e['type']=='emergency_started'), None)
+        demonstrated = evidence.finish([e for e in history if e.get('event_id') == eid])
+    back = wait(lambda: (hb() or {}).get('docked'), 150, step=1)
+    RESULT['occluded'] = bool(ok and demonstrated and back)
+    say(f"occluded {'OK' if RESULT['occluded'] else 'NG'} · 가림 후 재발견={demonstrated}, HOME={bool(back)}")
 
 
 def med_scene():
@@ -345,10 +402,18 @@ CHECK_FIGURES = {'check': ('lying_side', 1.30, 0.45, 0.0, 0.0),        # 침대 
                  'check_empty': None}                                   # 아무도 없음
 
 
-def check_scene(tag):
+def check_scene(scene):
     """활동 미감지 알림 → check_resident → 방 탐색. 기대: 바닥=격상, 침대=furniture·사진 1장, 없음=checked_rooms."""
-    caption({'check': '활동 미감지 · 침실 바닥에 쓰러짐', 'check_bed': '활동 미감지 · 침대에서 자는 중',
-             'check_empty': '활동 미감지 · 집에 아무도 없음'}[tag])
+    tag = {'wake_bed': 'check_bed', 'wake_floor': 'check'}.get(scene, scene)
+    if scene != tag:
+        caption('모의 기상 로그 14일 주입 · 오늘 아침 활동 미감지')
+        if HOME[0] != 'idle' or not wait(lambda: (hb() or {}).get('docked'), 120):
+            say('HOME 정차 필요 · DEMO_IDLE=dock 으로 시작하세요')
+            RESULT[scene] = False
+            return
+    else:
+        caption({'check': '활동 미감지 · 침실 바닥에 쓰러짐', 'check_bed': '활동 미감지 · 침대에서 자는 중',
+                 'check_empty': '활동 미감지 · 집에 아무도 없음'}[tag])
     left = 65 - (time.monotonic() - LAST_END[0])
     if left > 0:
         time.sleep(left)
@@ -356,11 +421,27 @@ def check_scene(tag):
     if fig:
         spawn(*fig)
     n0 = len(events())
-    post('/mock/command', {'command': 'check_resident', 'ttl': 30})
+    if scene == tag:
+        post('/mock/command', {'command': 'check_resident', 'ttl': 30})
+    else:
+        with open(os.path.join(HERE, 'wake_demo.json'), encoding='utf-8') as f:
+            data = json.load(f)
+        result = post('/mock/wake', dict(data, run_id=uuid.uuid4().hex))
+        eligible = result['first_eligible'] or '오전 중 없음'
+        caption(f"평균 기상 {result['mean']} · 표준편차 {result['std_min']}분 · 출동 가능 시각 {eligible}")
+        for frame in result['frames']:
+            label = {'waiting': '관찰 중', 'awake': '활동 확인', 'delayed': '기상 지연 의심'}[frame['state']]
+            caption(f"{frame['time']} · 평균 대비 {frame['delay_min']:+}분 · {label}")
+        if not result['command_id']:
+            say('출동 조건 미충족 · 출동 장면 NG')
+            RESULT[scene] = False
+            delete()
+            return
+        caption(f"상태 확인 출동 요청 {result['command_id']}")
     st = wait(lambda: [e for e in events()[n0:] if e['type'] == 'emergency_started'], 15, step=0.5)
     if not st:
-        say(f'{tag} emergency_started 없음 NG')
-        RESULT[tag] = False
+        say(f'{scene} emergency_started 없음 NG')
+        RESULT[scene] = False
         delete()
         return
     e = st[0]
@@ -370,9 +451,9 @@ def check_scene(tag):
     res = wait(lambda: [x for x in ev_of(eid) if x['type'] in ('person_found', 'person_not_found')], 200, step=0.5)
     r = res[0] if res else {}
     caption(f'{r.get("type")}: evidence={r.get("evidence")} detail={r.get("detail")} room={r.get("room")}')
+    ended = False
     if tag == 'check':
-        up = wait(lambda: [x for x in ev_of(eid) if x['type'] == 'assessment_updated'], 40, step=0.5)
-        ok = r.get('type') == 'person_found' and (r.get('evidence') or {}).get('surface') == 'floor' and bool(up)
+        ok, ended = floor_report(eid, ev_of, stream_path, caption, INTERACTIVE, VIDEO_HOLD_SEC)
     elif tag == 'check_bed':
         done = wait(lambda: [x for x in ev_of(eid) if x['type'] == 'capture_done'], 60, step=1.0)
         time.sleep(15)
@@ -381,10 +462,13 @@ def check_scene(tag):
         total = (done[0].get('detail') or {}).get('total') if done else None
         caption(f'사진 {total}장, 격상 {"있음(NG)" if up else "없음"}')
         ok = (r.get('type') == 'person_found' and (r.get('evidence') or {}).get('surface') == 'furniture'
-              and bool(done) and (total or 0) <= 1 and not up)
+              and bool(done) and total == 1 and not up)
     else:
         ok = r.get('type') == 'person_not_found' and (r.get('detail') or {}).get('checked_rooms') == ['living', 'bedroom']
-    end_emergency(tag)
+    if scene == 'wake_bed':
+        pause('상태 확인 완료 · 응급 해제 후 HOME 복귀')
+    if not ended and not any(x['type'] == 'emergency_ended' for x in ev_of(eid)):
+        end_emergency(tag)
     LAST_END[0] = time.monotonic()
     back = wait(lambda: hb() and hb()['mode'] == HOME[0] and hb()['event_id'] is None, 20)
     seq = [x['type'] for x in ev_of(eid)]
@@ -393,9 +477,9 @@ def check_scene(tag):
     sw = [x['type'] for x in stream_events(eid)]
     want = ['person_found'] if tag == 'check' else []
     caption(f'영상 송출 시작 이벤트: {sw or "없음"} (기대 {want or "없음"})')
-    RESULT[tag] = bool(ok and back and sw == want and seq[-1] == 'emergency_ended' and e['abnormal_type'] == 'unresponsive'
+    RESULT[scene] = bool(ok and back and sw == want and seq[-1] == 'emergency_ended' and e['abnormal_type'] == 'unresponsive'
                        and e['source'] == 'activity_alarm')
-    say(f'{tag} {"OK" if RESULT[tag] else "NG"}')
+    say(f'{scene} {"OK" if RESULT[scene] else "NG"}')
     if fig:
         delete()
     time.sleep(3)
@@ -428,13 +512,14 @@ def main():
     names = {'1': '데모 1 평상시', '2B': '데모 2-B 순찰 중 발견', '2A': '데모 2-A mmWave 좌표', 'door': '검증 문틀',
              'dock': '독 대기 → 출동 → 복귀', 'med': '복약 배달 (전달·미발견)',
              'check': '활동 미감지 바닥', 'check_bed': '활동 미감지 침대', 'check_empty': '활동 미감지 빈집'}
+    names.update(occluded='책장 뒤 낙상자 재탐색', wake_bed='기상 지연 · 침대', wake_floor='기상 지연 · 바닥')
     for i, tag in enumerate(only):
         if i > 0:
             pause(f'다음 장면: {names[tag]}')
-        if tag.startswith('check'):
+        if tag.startswith('check') or tag in ('wake_bed', 'wake_floor'):
             check_scene(tag)
         else:
-            {'1': demo1, '2B': demo2b, '2A': demo2a, 'door': door, 'dock': dock_scene, 'med': med_scene}[tag]()
+            {'1': demo1, '2B': demo2b, '2A': demo2a, 'door': door, 'dock': dock_scene, 'med': med_scene, 'occluded': occluded_scene}[tag]()
     say(f'=== 결과 {RESULT}')
     with open(os.path.join(s5.S, 'demo_scenario.txt'), 'w', encoding='utf-8') as f:
         f.write('\n'.join(s5.OUT) + '\n')

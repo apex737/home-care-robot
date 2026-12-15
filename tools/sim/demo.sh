@@ -33,6 +33,7 @@ figure() {   # pose x y yaw [z]
 
 case "$1" in
   up)
+    export DEMO_TRAY=${DEMO_TRAY:-1}
     bash $HERE/../killgz.sh | tail -1
     (cd ~/ros2_ws && colcon build --symlink-install 2>&1 | tail -1)
     G=${DEMO_GUI:-true}

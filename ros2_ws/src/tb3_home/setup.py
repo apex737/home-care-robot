@@ -18,6 +18,7 @@ setup(
         ('share/' + package_name + '/models/mannequin_175', glob('models/mannequin_175/model.*')),
         ('share/' + package_name + '/models/mannequin_175/meshes', glob('models/mannequin_175/meshes/*.stl')),
         # 맵 파일은 저장 후 colcon build 를 다시 해야 share 에 반영된다
+        ('share/' + package_name + '/models/tray', glob('models/tray/*.stl')),
         ('share/' + package_name + '/maps', glob('maps/*.yaml') + glob('maps/*.pgm') + glob('maps/*.png')),
     ],
     install_requires=['setuptools'],
@@ -28,6 +29,7 @@ setup(
     license='Apache-2.0',
     entry_points={
         'console_scripts': [
+            'tray_scan = tb3_home.tray:main',
             'explore_waypoints = tb3_home.explore_waypoints:main',
             'annotate_map = tb3_home.annotate_map:main',
         ],
