@@ -126,6 +126,7 @@ class RobotNode(Node):
         p('dock_wall_sector_deg', 30.0)    # 평평한 정면 벽 수직 각도 계산용 라이다 섹터 (deg)
         p('dock_hold_tol', 0.06)           # 정차 중 라이다 벽 수직 오차가 이보다 크면 제자리에서 수직으로 되돌림 (rad, 카메라 안 씀)
         p('dock_hold_stop_tol', 0.02)      # 되돌리기 시작했으면 이 안으로 들어올 때까지 돈다 (히스테리시스, 잡음에 켜졌다 꺼졌다 방지)
+        p('dock_hold_settle_sec', 1.0)     # 보정 회전을 멈춘 뒤 이 시간 동안은 다시 시작하지 않음 (서고 새 스캔 받을 시간)
         p('dock_hold_sector_deg', 80.0)    # 정차 중 벽 각도는 넓은 섹터로 (0.16m 에서 30° 섹터는 벽 위 점이 ±4cm 뿐이라 잡음이 큼)
         p('dock_side_deg', [45.0, 100.0])  # (폴백용) 좌우 거리를 잴 라이다 방향 범위
         p('dock_center_zone', 0.40)
@@ -399,7 +400,8 @@ class RobotNode(Node):
         self.dock_aruco_min_dist = float(g('dock_aruco_min_dist'))
         self.dock_aruco_stale_sec = float(g('dock_aruco_stale_sec'))
         self.dock_wall_sector_deg = float(g('dock_wall_sector_deg'))
-        self.dock_hold = WallHeadingHold(float(g('dock_hold_tol')), float(g('dock_hold_stop_tol')))
+        self.dock_hold = WallHeadingHold(float(g('dock_hold_tol')), float(g('dock_hold_stop_tol')),
+                                         settle_sec=float(g('dock_hold_settle_sec')))
         self.dock_hold_sector_deg = float(g('dock_hold_sector_deg'))
         self.aruco = ArucoHomeDetector(ArucoConfig(
             marker_id=int(g('dock_aruco_id')),
@@ -858,10 +860,10 @@ class RobotNode(Node):
             # (시뮬 로봇은 정지 명령 뒤에도 천천히 돎, 실물은 사람이 건드린 경우). 라이다 벽 각도만 쓰고 카메라는 쓰지 않는다.
             # 수직 쪽으로 되돌리는 회전은 모서리를 벽에서 멀어지게 하는 방향이라 안전하다
             w_err = self._wall_angle(self.dock_hold_sector_deg)
-            turn, ev = self.dock_hold.update(w_err)
+            turn, e, ev = self.dock_hold.update(now, w_err, self._odom_yaw)
             if turn:
                 t = Twist()
-                t.angular.z = align_w(w_err, self.dock_align_gain, self.dock_align_max_w, self.dock_align_min_w)
+                t.angular.z = align_w(e, self.dock_align_gain, self.dock_align_max_w, self.dock_align_min_w)
                 self.cmd_pub.publish(t)
                 if ev == 'start':
                     self.get_logger().info(f'[독] 정차 중 벽 수직 오차 {w_err:+.3f}rad → 제자리 보정')

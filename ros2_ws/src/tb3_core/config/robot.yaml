@@ -39,7 +39,8 @@ tb3_robot:
     dock_aruco_stale_sec: 0.45             # 마지막 마커 검출 유효 시간 (s)
     dock_wall_sector_deg: 30.0             # 평평한 정면 벽 수직 각도를 잴 라이다 섹터 폭 (deg)
     dock_hold_tol: 0.06                    # 정차 중 벽 수직 오차가 이보다 크면(약 3.4°) 제자리 보정. 15° 돌면 앞 모서리~벽 약 1.3cm
-    dock_hold_stop_tol: 0.02               # 보정을 시작하면 이 안으로 들어올 때까지 돈다 (히스테리시스)
+    dock_hold_stop_tol: 0.02               # 보정 회전은 오도메트리 yaw 로 닫고, 목표까지 이 안이거나 지나치면 멈춘다
+    dock_hold_settle_sec: 1.0              # 멈춘 뒤 다시 시작하기 전 대기 (라이다 5Hz 로 닫으면 늦어서 ±0.06 왕복, 12/15)
     dock_hold_sector_deg: 80.0             # 정차 중 벽 각도 라이다 섹터. 30° 는 0.16m 에서 벽 위 점이 ±4cm 라 잡음 ±0.1rad (12/15 시뮬 진동)
     dock_side_deg: [45.0, 100.0]           # (폴백용) 홈 형태일 때 좌우 거리 라이다 범위
     dock_center_zone: 0.40

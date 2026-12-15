@@ -549,19 +549,31 @@ def test_front_wall_angle_and_marker_lateral_offset():
     by2 = -dx_w * math.sin(ryaw) + dy_w * math.cos(ryaw)
     assert marker_lateral_offset(bx2, by2, -turn2) == pytest.approx(true_lat, abs=1e-9)
 
-def test_wall_heading_hold_hysteresis():
-    """정차 중 방향 유지: start_tol 을 넘어야 돌기 시작하고, stop_tol 안으로 들어와야 멈춘다. 벽을 못 보면 멈춘다."""
+def test_wall_heading_hold_uses_odom_and_stops_on_overshoot():
+    """정차 중 방향 유지: 라이다 오차가 두 번 연달아 넘으면 시작, 회전은 오도메트리 yaw 로 닫고
+    목표를 지나치면 바로 멈춘다(라이다로 닫으면 늦어서 ±0.06 을 왕복하던 문제, 12/15)."""
     from tb3_core.dock import WallHeadingHold
 
-    h = WallHeadingHold(start_tol=0.06, stop_tol=0.02)
-    assert h.update(0.05) == (False, None)          # 허용치 안: 안 돎
-    assert h.update(0.08) == (True, 'start')
-    assert h.update(0.04) == (True, None)           # 0.06 안으로 들어와도 0.02 전까지는 계속
-    assert h.update(-0.015) == (False, 'stop')
-    assert h.update(-0.05) == (False, None)         # 반대쪽 잡음도 start_tol 안이면 무시
-    assert h.update(0.07) == (True, 'start')
-    assert h.update(None) == (False, 'stop')        # 벽 못 봄 → 멈춤
-    assert h.update(None) == (False, None)
+    h = WallHeadingHold(start_tol=0.06, stop_tol=0.02, confirm_n=2, settle_sec=1.0, max_sec=5.0)
+    yaw = -1.50                                       # 벽 수직은 -1.571 → 라이다 오차 -0.071
+    assert h.update(0.0, 0.05, yaw) == (False, None, None)      # 허용치 안
+    assert h.update(0.2, -0.071, yaw) == (False, None, None)    # 한 번은 잡음일 수 있음
+    turn, e, ev = h.update(0.4, -0.071, yaw)
+    assert (turn, ev) == (True, 'start') and e == pytest.approx(-0.071)
+    assert h.target == pytest.approx(-1.571)
+    # 회전 중에는 라이다 값(늦은 값)을 보지 않고 오도메트리로 남은 오차를 계산
+    turn, e, ev = h.update(0.6, +0.3, -1.53)
+    assert turn and ev is None and e == pytest.approx(-0.041)
+    # 목표를 지나침(-1.60) → 반대로 돌지 않고 멈춤
+    assert h.update(0.8, -0.071, -1.60) == (False, None, 'stop')
+    # 멈춘 뒤 settle_sec 동안은 라이다 오차가 커도 시작 안 함
+    assert h.update(1.2, 0.08, -1.60) == (False, None, None)
+    assert h.update(1.6, 0.08, -1.60) == (False, None, None)
+    # settle 뒤 다시 두 번 연달아 넘으면 시작
+    assert h.update(2.0, 0.08, -1.60)[0] is False
+    assert h.update(2.2, 0.08, -1.60)[2] == 'start'
+    # 오래 못 맞추면 max_sec 에서 멈춤
+    assert h.update(7.3, None, -1.60) == (False, None, 'stop')
 
 
 def test_hold_sector_reduces_wall_angle_noise():

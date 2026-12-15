@@ -17,7 +17,9 @@
 
 컨셉 전환·데모 3장면·아레나 배치·하드웨어 결정 (12/13): [concept.md](concept.md)
 
-데모 시나리오(시뮬 회귀용 데모 1·2 진행표·리허설 결과): [demo_scenario.md](demo_scenario.md)
+데모 시나리오(1부 녹화할 3장면 진행표, 2부 회귀 시험용 데모 1·2·리허설 결과): [demo_scenario.md](demo_scenario.md)
+
+서버 인계(02 명세 이후 바뀐 로봇 인터페이스, 서버 코드 대조 결과, 12/15): [TEAM_SHARED/handoff-server.md](../TEAM_SHARED/handoff-server.md)
 
 일정 제약: 실물 하드웨어(터틀봇 Pi4, 카메라)는 12/21~12/23 3일만 쓸 수 있다. 그 전에는 노트북(VRAM 6GB)과 Pi4만 있으므로 1~7을 시뮬레이션과 웹캠으로 끝내 두고, 실물 3일은 이식·통합·리허설에 쓴다.
 

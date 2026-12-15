@@ -153,36 +153,56 @@ def marker_lateral_offset(forward_m: float, left_m: float, heading_err: float) -
 
 
 class WallHeadingHold:
-    """정차 중 벽 수직 방향 유지 판단 (히스테리시스).
+    """정차 중 벽 수직 방향 유지.
 
-    정차 자리는 라이다에서 벽까지 0.16m 라 각도 추정 잡음이 크다(12/15 시뮬: 30° 섹터에서 ±0.1rad 흔들려
-    보정이 켜졌다 꺼졌다를 반복). 그래서 start_tol 을 넘어야 회전을 시작하고, stop_tol 안으로 들어와야 멈춘다.
-    update(err) 반환: (지금 돌려야 하나, 'start' | 'stop' | None). err 가 None(벽 못 봄)이면 멈춘다.
+    라이다(5Hz)로 닫으면 늦게 멈춰 반대쪽으로 넘어가 왕복한다(12/15 시뮬: ±0.06rad 를 끝없이 오감).
+    그래서 라이다 벽 각도는 '보정을 시작할지'와 '목표 방향'을 정하는 데만 쓰고, 회전은 오도메트리 yaw 로 닫는다.
+    - 시작: 라이다 오차가 start_tol 을 confirm_n 번 연달아 넘으면, 목표 = 지금 yaw + 라이다 오차
+    - 회전 중: 남은 오차 = 목표 - 지금 yaw. 목표를 지나쳤거나 stop_tol 안이면 멈춤, max_sec 넘어도 멈춤
+    - 멈춘 뒤 settle_sec 동안은 다시 시작하지 않는다(로봇이 서고 라이다가 새 스캔을 낼 시간)
+    update(now, wall_err, odom_yaw) 반환: (회전 중인가, 회전에 쓸 오차 또는 None, 'start' | 'stop' | None)
     """
 
-    def __init__(self, start_tol: float = 0.06, stop_tol: float = 0.02) -> None:
+    def __init__(self, start_tol: float = 0.06, stop_tol: float = 0.02, confirm_n: int = 2,
+                 settle_sec: float = 1.0, max_sec: float = 5.0) -> None:
         self.start_tol = start_tol
         self.stop_tol = min(stop_tol, start_tol)
-        self.active = False
-
-    def update(self, err: float | None) -> tuple[bool, str | None]:
-        if err is None:
-            if self.active:
-                self.active = False
-                return False, 'stop'
-            return False, None
-        if self.active:
-            if abs(err) <= self.stop_tol:
-                self.active = False
-                return False, 'stop'
-            return True, None
-        if abs(err) > self.start_tol:
-            self.active = True
-            return True, 'start'
-        return False, None
+        self.confirm_n = max(1, int(confirm_n))
+        self.settle_sec = settle_sec
+        self.max_sec = max_sec
+        self.reset()
 
     def reset(self) -> None:
         self.active = False
+        self.target = None
+        self._sign = 0.0
+        self._count = 0
+        self._t0 = None
+        self._rest_until = None
+
+    def _stop(self, now: float) -> tuple[bool, float | None, str | None]:
+        self.active, self.target, self._count = False, None, 0
+        self._rest_until = now + self.settle_sec
+        return False, None, 'stop'
+
+    def update(self, now: float, wall_err: float | None, odom_yaw: float) -> tuple[bool, float | None, str | None]:
+        if self.active:
+            e = wrap(self.target - odom_yaw)
+            if e * self._sign <= self.stop_tol or now - self._t0 >= self.max_sec:
+                return self._stop(now)
+            return True, e, None
+        if self._rest_until is not None and now < self._rest_until:
+            return False, None, None
+        if wall_err is None or abs(wall_err) <= self.start_tol:
+            self._count = 0
+            return False, None, None
+        self._count += 1
+        if self._count < self.confirm_n:
+            return False, None, None
+        self.active, self._count, self._t0 = True, 0, now
+        self.target = wrap(odom_yaw + wall_err)
+        self._sign = 1.0 if wall_err > 0 else -1.0
+        return True, wall_err, 'start'
 
 
 def steer_w(lat: float, heading_err: float, line_gain: float, max_turn: float,
