@@ -34,7 +34,7 @@ public record RobotEventRequest(
         @NotBlank @Size(max = 50) String robotId,
         @NotNull OffsetDateTime ts,
         @NotNull @Pattern(regexp = TYPES) String type,
-        @Pattern(regexp = "robot_camera|mmwave|watch|manual|simulation") String source,
+        @Pattern(regexp = "robot_camera|mmwave|watch|manual|simulation|activity_alarm") String source,
         @Pattern(regexp = "suspected|emergency|unknown") String severity,
         @Pattern(regexp = "fall_suspected|abnormal_posture|unresponsive|help_requested|unknown") String abnormalType,
         @Pattern(regexp = "patrol|emergency|charging|idle|error") String mode,

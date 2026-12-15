@@ -50,6 +50,7 @@ CREATE TABLE robot_latest_status (
     room              VARCHAR(50) NULL,
     nav_state         VARCHAR(20) NULL     COMMENT 'idle | moving | arrived | failed',
     battery           DOUBLE      NULL     COMMENT '0~1',
+    docked            TINYINT(1)  NULL     COMMENT 'HOME 대기 여부. 약 싣기 조건',
     payload           JSON        NOT NULL COMMENT '마지막으로 반영한 heartbeat 원문(person, modules 포함)',
     received_at       DATETIME(3) NOT NULL COMMENT '서버 수신 시각(연결 판정 기준)',
     connection_state  VARCHAR(20) NOT NULL DEFAULT 'ONLINE' COMMENT 'ONLINE | DELAYED(10s, 연결 확인 중) | OFFLINE(30s, 응답 없음)',

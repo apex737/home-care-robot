@@ -17,6 +17,7 @@ import com.homecare.homecare.robot.dto.HeartbeatRequest.CommandResult;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.ObjectMapper;
 
 @Slf4j
 @Service
@@ -27,6 +28,7 @@ public class RobotCommandService {
 
     private final RobotCommandRepository commandRepository;
     private final ApplicationEventPublisher publisher;
+    private final ObjectMapper objectMapper;
     private final Clock clock;
 
     @Transactional
@@ -63,6 +65,18 @@ public class RobotCommandService {
         }
         c.markAcked(now);
         return result.commandId();
+    }
+
+    /** medication_reminder 명령이 어느 약품 작업의 배달인지 (parameters.job_id). 모르면 null */
+    @Transactional(readOnly = true)
+    public String jobIdOfReminder(String commandId) {
+        return CommandIds.parse(commandId)
+                .flatMap(commandRepository::findById)
+                .filter(c -> c.getCommandType() == CommandType.MEDICATION_REMINDER && c.getParameters() != null)
+                .map(c -> objectMapper.readValue(c.getParameters(), java.util.Map.class).get("job_id"))
+                .filter(String.class::isInstance)
+                .map(String.class::cast)
+                .orElse(null);
     }
 
     /** 결과가 오지 않은 명령 중 가장 오래된 1개를 SENT 로 표시하고 돌려준다. */

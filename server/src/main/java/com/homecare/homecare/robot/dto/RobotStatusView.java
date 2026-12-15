@@ -21,6 +21,8 @@ public record RobotStatusView(
         String room,
         String navState,
         Double battery,
+        Boolean docked,
+        JsonNode medication,
         JsonNode person,
         JsonNode modules,
         Instant robotTs,
@@ -31,7 +33,7 @@ public record RobotStatusView(
         return new RobotStatusView(
                 s.getRobotId(), s.getConnectionState().name().toLowerCase(), s.getMode(), s.getEventId(),
                 s.getMapId(), s.getPoseX(), s.getPoseY(), s.getPoseYaw(), s.getRoom(), s.getNavState(),
-                s.getBattery(), payload.get("person"), payload.get("modules"),
+                s.getBattery(), s.getDocked(), payload.get("medication"), payload.get("person"), payload.get("modules"),
                 Times.toInstant(s.getRobotTs()), Times.toInstant(s.getReceivedAt()));
     }
 }

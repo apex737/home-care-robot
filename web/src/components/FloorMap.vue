@@ -60,6 +60,11 @@ const incidentRoom = computed(() => (inc.value && inc.value.status !== 'resolved
         :x="px(z.x)" :y="py(z.y + z.h)" :width="z.w * S" :height="z.h * S"
       />
 
+      <g v-for="p in FLOORPLAN.spots" :key="p.id" class="spot">
+        <rect :x="px(p.x) - 7" :y="py(p.y) - 7" width="14" height="14" />
+        <text :x="px(p.x) + 11" :y="py(p.y) + 6">{{ p.name }}</text>
+      </g>
+
       <g v-if="target" class="target">
         <circle :cx="target.x" :cy="target.y" r="18" />
         <line :x1="target.x - 10" :y1="target.y - 10" :x2="target.x + 10" :y2="target.y + 10" />
@@ -77,6 +82,7 @@ const incidentRoom = computed(() => (inc.value && inc.value.status !== 'resolved
       <span><i class="dot target" /> 사고 대상 좌표(경로 A)</span>
       <span><i class="sq incident" /> 사고 발생 방(경로 B)</span>
       <span><i class="sq rest" /> 누워도 되는 구역</span>
+      <span><i class="sq spot" /> HOME · 할머니 자리</span>
     </div>
   </section>
 </template>

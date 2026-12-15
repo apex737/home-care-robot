@@ -44,6 +44,7 @@ public class RobotHeartbeatService {
     private final Clock clock;
 
     private final Map<String, LocalDateTime> lastStatusPush = new ConcurrentHashMap<>();
+    private final Map<String, String> lastDelivery = new ConcurrentHashMap<>();
 
     /**
      * 1) 최신 상태 갱신 (같은 boot_id 의 오래된 seq 는 무시)
@@ -59,7 +60,8 @@ public class RobotHeartbeatService {
         LocalDateTime now = LocalDateTime.now(clock);
         String payload = objectMapper.writeValueAsString(req);
         if (updateStatus(req, payload, now)) {
-            activityService.record(req.robotId(), req.person(), now);   // 오래된 seq 는 표본에서도 제외
+            activityService.record(req.robotId(), req.person(), req.docked(), now);   // 오래된 seq 는 표본에서도 제외
+            publishDeliveryChange(req);
         }
 
         // 오래된 seq 여도 결과 반영·명령 전달은 한다(로봇이 살아 있다는 뜻이므로)
@@ -105,6 +107,25 @@ public class RobotHeartbeatService {
             publisher.publishEvent(new NotificationEvent("robot_status", RobotStatusView.from(status, objectMapper)));
         }
         return true;
+    }
+
+    /** 복약 배달 상태: (command_id, state) 가 바뀔 때만 알림(같은 값이 매 heartbeat 에 실려 오므로) */
+    private void publishDeliveryChange(HeartbeatRequest req) {
+        HeartbeatRequest.MedicationDelivery m = req.medication();
+        if (m == null || m.commandId() == null || m.state() == null) {
+            return;
+        }
+        String key = m.commandId() + "|" + m.state();
+        if (key.equals(lastDelivery.put(req.robotId(), key))) {
+            return;
+        }
+        log.info("복약 배달 robot={} {} {}", req.robotId(), m.commandId(), m.state());
+        publisher.publishEvent(new NotificationEvent("medication_delivery",
+                new DeliveryNotification(req.robotId(), m.commandId(), m.state(),
+                        commandService.jobIdOfReminder(m.commandId()))));
+    }
+
+    public record DeliveryNotification(String robotId, String commandId, String state, String jobId) {
     }
 
     private HeartbeatResponse toResponse(RobotCommand c, String ackCommandId) {

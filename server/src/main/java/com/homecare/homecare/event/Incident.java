@@ -100,6 +100,16 @@ public class Incident {
         return i;
     }
 
+    /** 이벤트 detail 에 stream_id 가 처음 오면 저장. 이미 있으면 바꾸지 않는다. @return 저장했으면 true */
+    public boolean applyStreamId(java.util.Map<String, Object> detail, LocalDateTime now) {
+        if (streamId != null || detail == null || !(detail.get("stream_id") instanceof String s) || s.isBlank()) {
+            return false;
+        }
+        streamId = s.length() > 100 ? s.substring(0, 100) : s;
+        updatedAt = now;
+        return true;
+    }
+
     /** assessment_updated: 들어온 값만 바꾼다. @return 바뀐 게 있으면 true */
     public boolean applyAssessment(String newSeverity, String newAbnormalType, LocalDateTime now) {
         boolean changed = false;

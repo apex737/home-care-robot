@@ -20,6 +20,7 @@ export const api = {
   command: (robotId, body) => request('POST', `/api/web/robots/${robotId}/commands`, body),
   activity: (hours) => request('GET', `/api/web/activity?hours=${hours}`),
   medication: () => request('GET', '/api/web/medication'),
+  config: () => request('GET', '/api/web/config'),
   updateSchedule: (id, body) => request('PATCH', `/api/web/medication/schedules/${id}`, body),
   runMedicationNow: (scheduleId) => request('POST', '/api/web/medication/jobs', { schedule_id: scheduleId }),
 }

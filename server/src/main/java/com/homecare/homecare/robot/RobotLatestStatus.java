@@ -61,6 +61,9 @@ public class RobotLatestStatus {
     @Column(name = "battery")
     private Double battery;
 
+    @Column(name = "docked")
+    private Boolean docked;
+
     @Column(name = "payload", nullable = false, columnDefinition = "json")
     private String payload;
 
@@ -117,6 +120,7 @@ public class RobotLatestStatus {
         this.room = req.room();
         this.navState = req.navState();
         this.battery = req.battery();
+        this.docked = req.docked();
         this.payload = payload;
         this.receivedAt = now;
     }

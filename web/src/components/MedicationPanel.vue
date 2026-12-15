@@ -2,7 +2,7 @@
 import { computed, reactive, watch } from 'vue'
 import { state, saveSchedule, runMedicationNow } from '../store'
 import {
-  CONNECTION, DEVICE_NAME, MED_JOB_STATUS, MED_STATE, MED_STEPS, fmtTime, label,
+  COMMAND_ERROR, CONNECTION, DELIVERY, DEVICE_NAME, MED_JOB_STATUS, MED_STATE, MED_STEPS, fmtTime, label,
 } from '../labels'
 
 const med = computed(() => state.medication)
@@ -36,6 +36,21 @@ function stageState(job, step, index) {
 
 const scheduleName = (job) => med.value.schedules.find((s) => s.id === job.schedule_id)?.medication_name ?? job.medication_id
 const reminder = computed(() => med.value.lastReminder)
+const robot = computed(() => Object.values(state.robots)[0])
+const robotDocked = computed(() => robot.value?.docked === true && robot.value?.connection_state === 'online')
+
+// 마지막 칸(터틀봇 배달): 이 작업의 배달 상태(medication_delivery 알림, 또는 로봇 heartbeat 의 medication)
+const delivery = computed(() => {
+  const d = med.value.delivery
+  return d && latest.value && d.job_id === latest.value.job_id ? d : null
+})
+const deliveryStage = computed(() => {
+  if (!latest.value || latest.value.status !== 'prepared') return 'pending'
+  if (reminder.value && reminder.value.status !== 'completed') return 'failed'
+  if (!delivery.value) return 'active'
+  return { delivering: 'active', delivered: 'done' }[delivery.value.state] ?? 'failed'
+})
+const deliveryText = computed(() => (delivery.value ? label(DELIVERY, delivery.value.state) : '약 배달'))
 </script>
 
 <template>
@@ -93,17 +108,20 @@ const reminder = computed(() => med.value.lastReminder)
               <strong>{{ st.name }}</strong>
               <span>{{ st.action }}</span>
             </li>
-            <li :class="latest.status === 'prepared' ? 'done' : 'pending'">
+            <li :class="deliveryStage">
               <strong>터틀봇</strong>
-              <span>복약 알림</span>
+              <span>{{ deliveryText }}</span>
             </li>
           </ol>
           <p v-if="latest.status === 'failed'" class="danger small">
             실패: {{ latest.error }} — 자동으로 다시 실행하지 않습니다. 실제 적재 상태를 확인한 뒤 다시 실행하세요.
           </p>
-          <p v-if="latest.status === 'scheduled'" class="muted small">제어기가 작업을 가져가기를 기다리는 중</p>
-          <p v-if="reminder" class="small" :class="reminder.status === 'completed' ? 'ok' : 'danger'">
-            로봇 복약 알림 {{ reminder.status === 'completed' ? '완료' : `실패 (${reminder.error})` }} · {{ fmtTime(reminder.at) }}
+          <p v-if="latest.status === 'scheduled' && !robotDocked" class="danger small">
+            로봇이 HOME 에 없어 약을 실을 수 없습니다 — 로봇이 HOME 으로 돌아오면 시작합니다 (15분 지나면 not_started)
+          </p>
+          <p v-else-if="latest.status === 'scheduled'" class="muted small">제어기가 작업을 가져가기를 기다리는 중</p>
+          <p v-if="reminder && reminder.status !== 'completed'" class="danger small">
+            로봇이 배달을 거절: {{ label(COMMAND_ERROR, reminder.error) }} · {{ fmtTime(reminder.at) }}
           </p>
         </template>
 

@@ -31,6 +31,8 @@ import tools.jackson.databind.ObjectMapper;
 public class EventService {
 
     private static final String STARTED = "emergency_started";
+    private static final java.util.Set<String> EVIDENCE_OPTIONAL_SOURCES =
+            java.util.Set.of("mmwave", "simulation", "activity_alarm");
 
     private final IncidentRepository incidentRepository;
     private final EventMessageRepository messageRepository;
@@ -84,6 +86,11 @@ public class EventService {
         } else if ("emergency_ended".equals(req.type())) {
             updated = incident.markRobotEnded(Times.toUtc(req.ts()), now);
         }
+        // 영상은 바닥의 사람을 확인한 뒤에야 켜지므로 stream_id 는 어느 이벤트에서든 처음 올 수 있다(12/15 인계)
+        if (!created && incident.applyStreamId(req.detail(), now)) {
+            updated = true;
+            log.info("영상 시작 event={} stream={}", req.eventId(), incident.getStreamId());
+        }
 
         EventMessage message = messageRepository.save(EventMessage.of(
                 req.robotId(), req.messageId(), req.eventId(), messageSeq, req.type(), Times.toUtc(req.ts()),
@@ -116,9 +123,11 @@ public class EventService {
             require(req.source(), "source");
             require(req.severity(), "severity");
             require(req.abnormalType(), "abnormal_type");
-            boolean evidenceOptional = "mmwave".equals(req.source()) || "simulation".equals(req.source());
+            // 좌표·알림만으로 출동하는 경우는 아직 사람을 보지 않았으므로 evidence 가 없다
+            boolean evidenceOptional = EVIDENCE_OPTIONAL_SOURCES.contains(req.source());
             if (!evidenceOptional && req.evidence() == null) {
-                throw badRequest("VALIDATION_FAILED", "emergency_started 에는 evidence 가 필요합니다(mmwave/simulation 제외).");
+                throw badRequest("VALIDATION_FAILED",
+                        "emergency_started 에는 evidence 가 필요합니다(mmwave/simulation/activity_alarm 제외).");
             }
         }
         if ("assessment_updated".equals(req.type()) && req.evidence() == null) {

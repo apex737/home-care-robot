@@ -22,6 +22,7 @@ import jakarta.validation.constraints.Size;
  *   "mode": "patrol", "event_id": null, "map_id": "home-01",
  *   "pose": {"x": 1.42, "y": -0.35, "yaw": 1.57},
  *   "room": "living", "nav_state": "moving", "battery": 0.82,
+ *   "docked": true, "medication": {"command_id": "cmd-012", "state": "delivered"},
  *   "person": {...}, "modules": {...},
  *   "command_result": {"command_id": "cmd-001", "status": "completed", "error": null}
  * }
@@ -40,9 +41,20 @@ public record HeartbeatRequest(
         @Size(max = 50) String room,
         @Pattern(regexp = "idle|moving|arrived|failed") String navState,
         @DecimalMin("0.0") @DecimalMax("1.0") Double battery,
+        Boolean docked,
+        @Valid MedicationDelivery medication,
         Map<String, Object> person,
         Map<String, Object> modules,
         @Valid CommandResult commandResult) {
+
+    /**
+     * 복약 배달 진행(12/15 인계). 마지막 값을 다음 배달까지 매 heartbeat 에 계속 싣는다.
+     * state: delivering | delivered | person_not_seen | aborted
+     */
+    public record MedicationDelivery(
+            @Size(max = 50) String commandId,
+            @Pattern(regexp = "delivering|delivered|person_not_seen|aborted") String state) {
+    }
 
     /** 위치 추정 불가 시 pose 자체가 null */
     public record Pose(@NotNull Double x, @NotNull Double y, Double yaw) {

@@ -45,8 +45,9 @@ public class ActivityService {
 
     /** heartbeat 처리 중에 호출. person 이 없거나 간격이 짧으면 건너뛴다. */
     @Transactional(propagation = Propagation.MANDATORY)
-    public void record(String robotId, Map<String, Object> person, LocalDateTime now) {
-        if (person == null) {
+    public void record(String robotId, Map<String, Object> person, Boolean docked, LocalDateTime now) {
+        // HOME 대기 중에는 카메라가 벽을 보므로 "사람 없음"이 방이 비었다는 뜻이 아니다 → 표본에서 뺀다
+        if (person == null || Boolean.TRUE.equals(docked)) {
             return;
         }
         LocalDateTime last = lastSample.get(robotId);

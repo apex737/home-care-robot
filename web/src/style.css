@@ -186,3 +186,35 @@ input { font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-r
 .ok { color: var(--ok); }
 .jobs { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
 .jobs li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* 12/15: HOME 대기, 영상, 평면도 지점 */
+.badge.docked { background: #e6eefc; color: var(--info); }
+.video { margin: 12px 0; }
+.video iframe { width: 100%; aspect-ratio: 4 / 3; max-height: 420px; border: 1px solid var(--line); border-radius: 8px; background: #111; }
+.spot rect { fill: #fff; stroke: var(--text); stroke-width: 2; }
+.spot text { font-size: 14px; fill: var(--text); }
+.sq.spot { border: 2px solid var(--text); background: #fff; }
+.sim button { font-size: 13px; }
+
+/* 알림: .ok/.warn 같은 글자색 규칙에 덮이지 않게 */
+.toasts .toast { color: #fff; font-weight: 500; }
+
+/* 사고 처리 버튼(확인·대응 중·해결) */
+.status-btn { font-size: 15px; font-weight: 700; padding: 9px 20px; border-width: 2px; }
+.status-btn.acknowledged { color: var(--info); border-color: var(--info); }
+.status-btn.responding { color: var(--warn); border-color: var(--warn); }
+.status-btn.resolved { color: var(--ok); border-color: var(--ok); }
+.status-btn.acknowledged:hover:not(:disabled) { background: #e8f0fc; }
+.status-btn.responding:hover:not(:disabled) { background: #fdf3e1; }
+.status-btn.resolved:hover:not(:disabled) { background: #e3f6ea; }
+.status-btn.current { color: #fff; opacity: 1; cursor: default; }
+.status-btn.acknowledged.current { background: var(--info); }
+.status-btn.responding.current { background: var(--warn); }
+.status-btn.resolved.current { background: var(--ok); }
+
+.video-empty {
+  aspect-ratio: 16 / 9; max-height: 300px; width: 100%; border-radius: 8px; background: #1d2330; color: #c9cfdb;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 16px;
+}
+.video-empty strong { color: #fff; font-size: 15px; }
+.video-empty span { font-size: 13px; }

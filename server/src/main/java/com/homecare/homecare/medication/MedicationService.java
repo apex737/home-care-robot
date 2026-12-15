@@ -31,6 +31,8 @@ import com.homecare.homecare.medication.dto.MedicationHeartbeatResponse;
 import com.homecare.homecare.medication.dto.MedicationJobEventRequest;
 import com.homecare.homecare.medication.dto.MedicationJobView;
 import com.homecare.homecare.notify.NotificationEvent;
+import com.homecare.homecare.robot.ConnectionState;
+import com.homecare.homecare.robot.RobotLatestStatusRepository;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -62,6 +64,7 @@ public class MedicationService {
     private final MedicationDeviceRegistry registry;
     private final RobotCommandService commandService;
     private final DeviceRepository deviceRepository;
+    private final RobotLatestStatusRepository statusRepository;
     private final ApplicationEventPublisher publisher;
     private final ObjectMapper objectMapper;
     private final Clock clock;
@@ -82,6 +85,11 @@ public class MedicationService {
 
         if (!"idle".equals(req.state())
                 || jobRepository.existsByDeviceIdAndStatus(req.deviceId(), MedicationJobStatus.PREPARING)) {
+            return MedicationHeartbeatResponse.none();
+        }
+        // 마지막 팔이 HOME 에 선 로봇의 트레이에 약을 싣는다 → 로봇이 HOME 에 있어야 시작(12/15 인계 2-4).
+        // 아니면 작업은 SCHEDULED 로 기다리고, 15분 지나면 not_started 로 닫힌다.
+        if (!robotDocked()) {
             return MedicationHeartbeatResponse.none();
         }
         return jobRepository
@@ -230,6 +238,14 @@ public class MedicationService {
             commandService.create(robot.getDeviceId(), CommandType.MEDICATION_REMINDER, null, null,
                     objectMapper.writeValueAsString(params), REMINDER_TTL);
         }, () -> log.warn("복약 알림을 보낼 로봇이 없습니다"));
+    }
+
+    /** 로봇이 연결돼 있고 HOME 에 있는가 (docked=true) */
+    public boolean robotDocked() {
+        return deviceRepository.findFirstByDeviceTypeAndEnabledTrueOrderByIdAsc(DeviceType.ROBOT)
+                .flatMap(robot -> statusRepository.findById(robot.getDeviceId()))
+                .map(s -> Boolean.TRUE.equals(s.getDocked()) && s.getConnectionState() == ConnectionState.ONLINE)
+                .orElse(false);
     }
 
     // ------------------------------------------------------------ 일정 변경

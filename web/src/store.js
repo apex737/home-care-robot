@@ -1,6 +1,6 @@
 import { reactive } from 'vue'
 import { api } from './api'
-import { COMMAND, CONNECTION, label } from './labels'
+import { COMMAND, COMMAND_ERROR, CONNECTION, DELIVERY, label } from './labels'
 
 /** 화면 전체가 쓰는 상태 하나. 컴포넌트는 이걸 읽고, 바꾸는 건 아래 함수로만 한다. */
 export const state = reactive({
@@ -10,7 +10,8 @@ export const state = reactive({
   selectedId: null,
   detail: null, // { incident, timeline, captures }
   toasts: [],
-  medication: { devices: {}, schedules: [], jobs: [], lastReminder: null },
+  medication: { devices: {}, schedules: [], jobs: [], lastReminder: null, delivery: null },
+  config: { stream_base_url: '' },
 })
 
 // ------------------------------------------------------------------ 조회
@@ -24,6 +25,11 @@ export async function loadSnapshot() {
     toast(`상태를 불러오지 못했습니다: ${e.message}`, 'error')
   }
   await loadMedication()
+  try {
+    state.config = await api.config()
+  } catch {
+    /* 설정이 없어도 화면은 동작 */
+  }
 }
 
 export async function loadMedication() {
@@ -147,13 +153,36 @@ function openSse() {
     reconnectLater()
   }
 
+  // 알림 등급(12/15 인계): emergency = 경고음 + 알림, suspected = 소리 없이 목록 강조만
   on('incident_created', (v) => {
     upsertIncident(v)
-    beep()
-    toast(`새 사고: ${v.event_id}`, 'alert')
-    if (!state.selectedId || state.detail?.incident.status === 'resolved') selectIncident(v.id)
+    if (v.severity === 'emergency') {
+      beep()
+      toast(`응급: ${v.event_id}`, 'alert')
+    } else {
+      toast(`확인 필요: ${v.event_id}`, 'warn')
+    }
+    // 응급은 무조건 최신 사고로 화면 전환. 의심은 보고 있는 응급 사고를 가리지 않을 때만 전환
+    const shown = state.detail?.incident
+    const showingLiveEmergency = shown && shown.severity === 'emergency' && !shown.robot_ended_at && shown.id !== v.id
+    if (v.severity === 'emergency' || !showingLiveEmergency) selectIncident(v.id)
   })
-  on('incident_updated', upsertIncident)
+  on('incident_updated', (v) => {
+    const before = state.incidents.find((x) => x.id === v.id)
+    if (before && before.severity !== 'emergency' && v.severity === 'emergency') {
+      beep()
+      toast(`응급으로 상향: ${v.event_id}`, 'alert')
+      if (state.selectedId !== v.id) selectIncident(v.id)
+    }
+    if (before && !before.stream_id && v.stream_id) toast(`영상 시작: ${v.event_id}`, 'ok')
+    upsertIncident(v)
+  })
+
+  on('medication_delivery', (d) => {
+    state.medication.delivery = { ...d, at: new Date().toISOString() }
+    const kind = d.state === 'delivered' ? 'ok' : d.state === 'delivering' ? 'info' : 'warn'
+    toast(`복약 배달 ${label(DELIVERY, d.state)}${d.job_id ? ` (${d.job_id})` : ''}`, kind)
+  })
 
   on('event_added', (m) => {
     const d = state.detail
@@ -192,8 +221,11 @@ function openSse() {
 
   on('command_result', (r) => {
     if (r.command === 'medication_reminder') state.medication.lastReminder = { ...r, at: new Date().toISOString() }
+    if (r.error) r = { ...r, error: label(COMMAND_ERROR, r.error) }
     const ok = r.status === 'completed'
-    toast(`${label(COMMAND, r.command)} ${ok ? '완료' : '실패'}${r.error ? ` (${r.error})` : ''}`, ok ? 'ok' : 'error')
+    // 출동·배달 명령의 completed 는 "접수하고 출발함"이다(결과는 이벤트·배달 상태로 따로 온다)
+    const done = { simulate_mmwave: '출동', check_resident: '출동', medication_reminder: '출발' }[r.command] ?? '완료'
+    toast(`${label(COMMAND, r.command)} ${ok ? done : '실패'}${r.error ? ` (${r.error})` : ''}`, ok ? 'ok' : 'error')
   })
 }
 
