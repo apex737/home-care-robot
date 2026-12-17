@@ -8,16 +8,19 @@
 #   bash tools/real/up.sh down      # 노트북 쪽 전부 끄기 (Pi 는 건드리지 않음)
 #
 # 환경 변수 (기본값)
-#   MAP=<tb3_home>/maps/home-01.yaml     실물 집에서 새로 그린 지도로 바꿀 것
+#   MAP=~/maps/current.yaml (map.sh save 가 만듦. 없으면 시뮬 home-01.yaml)
 #   CAM_TOPIC=/camera/image_raw/compressed
 #   RVIZ=true  SKIP_PREFLIGHT=0  STRICT=0 (1 이면 점검 FAIL 시 띄우지 않음)
-#   DEMO_YAML=~/tb3_demo/robot_demo.yaml  (있으면 real_overrides.yaml 뒤에 덮어씀: server_url 등)
+#   덮어쓰기 순서 (있는 것만): real_overrides.yaml → ~/tb3_demo/real_measure.yaml(sensors.sh 카메라 실측)
+#                              → ~/tb3_demo/real_map.yaml(map.sh: rooms_file) → DEMO_YAML=~/tb3_demo/robot_demo.yaml
 # 로그: $TB3_REAL_OUT/ros_logs (기본 ~/tb3_real_out)
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
 source /opt/ros/humble/setup.bash; source ~/ros2_ws/install/setup.bash
 export TB3_SIM_OUT=${TB3_REAL_OUT:-$HOME/tb3_real_out}; L=$TB3_SIM_OUT/ros_logs; mkdir -p $L   # bg.sh 가 이 경로에 로그·pid
 B="bash $REPO/tools/sim/bg.sh"
-MAP=${MAP:-$(ros2 pkg prefix tb3_home)/share/tb3_home/maps/home-01.yaml}
+if [ -z "$MAP" ]; then
+  MAP=$HOME/maps/current.yaml; [ -f $MAP ] || MAP=$(ros2 pkg prefix tb3_home)/share/tb3_home/maps/home-01.yaml
+fi
 CAM_TOPIC=${CAM_TOPIC:-/camera/image_raw/compressed}
 DEMO_YAML=${DEMO_YAML:-$HOME/tb3_demo/robot_demo.yaml}
 NAMES="robot mtx vision nav rviz"
@@ -39,6 +42,8 @@ case "$1" in
     $B start vision ros2 launch tb3_vision vision.launch.py use_sim_time:=false image_topic:=$CAM_TOPIC compressed:=true
     [ -x $HOME/tb3_tools/mediamtx ] && $B start mtx $HOME/tb3_tools/mediamtx $HOME/tb3_tools/mediamtx.yml
     EXTRA=$HERE/real_overrides.yaml
+    for f in $HOME/tb3_demo/real_measure.yaml $HOME/tb3_demo/real_map.yaml; do [ -f $f ] && EXTRA=$EXTRA,$f; done
+    [ -f $HOME/tb3_demo/real_map.yaml ] || echo "참고: 실물 지도 설정 없음 → 시뮬 home-01 방 구역 사용 (bash tools/real/map.sh save)"
     [ -f "$DEMO_YAML" ] && EXTRA=$EXTRA,$DEMO_YAML || echo "참고: $DEMO_YAML 없음 → robot.yaml 의 server_url(Mock 127.0.0.1) 사용"
     $B start robot ros2 launch tb3_core robot.launch.py use_sim_time:=false extra_params:=$EXTRA
     [ "${RVIZ:-true}" = true ] && rviz_up
