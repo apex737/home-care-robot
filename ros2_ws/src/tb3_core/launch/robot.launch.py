@@ -3,6 +3,7 @@
     ros2 launch tb3_core robot.launch.py                                   # config/robot.yaml 그대로
     ros2 launch tb3_core robot.launch.py server_url:=http://192.168.0.10:8080 use_sim_time:=false
     ros2 launch tb3_core robot.launch.py extra_params:=/path/sim_overrides.yaml   # robot.yaml 위에 덮어쓸 값 (시뮬 시험용)
+    ros2 launch tb3_core robot.launch.py extra_params:=a.yaml,b.yaml        # 쉼표로 여러 개: 뒤 파일이 앞 파일을 덮어씀
 """
 import os
 
@@ -20,7 +21,7 @@ def _node(context):
     if url:                       # 인자를 준 경우에만 robot.yaml 값을 덮어씀
         over['server_url'] = url
     extra = LaunchConfiguration('extra_params').perform(context)
-    files = [cfg] + ([os.path.expanduser(extra)] if extra else [])
+    files = [cfg] + [os.path.expanduser(f.strip()) for f in extra.split(',') if f.strip()]
     return [Node(package='tb3_core', executable='robot_node', name='tb3_robot', output='screen',
                  parameters=files + [over])]
 
