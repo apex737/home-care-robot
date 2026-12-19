@@ -1,0 +1,13 @@
+# 실물 로봇 전용 덮어쓰기 (tools/real/up.sh 가 robot.launch.py extra_params:= 로 넣음)
+#   기준 값: ros2_ws/src/tb3_core/config/robot.yaml (시뮬 기준). 여기에는 실물에서 달라지는 값만 둔다.
+#   시연 PC 전용 값(server_url, idle_behavior)은 ~/tb3_demo/robot_demo.yaml 이 이 파일 뒤에 덮어씀.
+#   use_sim_time 은 launch 인자(use_sim_time:=false)로 끈다.
+tb3_robot:
+  ros__parameters:
+    # Pi 카메라는 Wi-Fi 대역 때문에 압축 영상만 받는다 (raw 640x480 30fps ≈ 27MB/s 로 Wi-Fi 포화)
+    camera_topic: /camera/image_raw/compressed   # 카메라 생존 확인
+    camera_msg_type: compressed
+    stream_topic: /camera/image_raw/compressed   # 응급 영상 송출 (ffmpeg → MediaMTX)
+    stream_msg_type: compressed
+    # 배터리: 실물 turtlebot3_node(OpenCR) 가 발행. 시뮬에는 없음
+    battery_topic: /battery_state
