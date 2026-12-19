@@ -65,7 +65,7 @@ from tb3_core.stuck import StallMonitor, rear_clear, rear_min
 from tb3_core.heartbeat import COMPLETED, FAILED, CommandTracker, HeartbeatBuilder, person_unavailable
 from tb3_core.http_sender import HeartbeatSender
 from tb3_core.patrol import Patrol
-from tb3_core.policy import FINAL_CALL_WHY, VLM_REASONS, Finding, PolicyConfig, decide
+from tb3_core.policy import CAND_TRIGGER, FINAL_CALL_WHY, VLM_REASONS, Finding, PolicyConfig, decide
 from tb3_core.vlm_client import VlmClient
 from tb3_core.spots import UNCERTAIN_DISMISS, SpotMemory
 from tb3_core.incident_store import IncidentStore
@@ -221,6 +221,7 @@ class RobotNode(Node):
         p('stream_fps', 10)
         # 애매한 경우에만 VLM 보조 판단 (TEAM_SHARED/vlm_ambiguity_plan.md). 문제가 생기면 끄기만 하면 됨
         p('vlm_enabled', False)
+        p('vlm_candidate_stop', True)          # VLM 이 켜졌을 때 후보(0.30~0.55) + 바닥 sitting/unknown 에서도 멈춰 묻기
         p('vlm_url', 'http://127.0.0.1:8090')     # llama-server (OpenAI 호환)
         p('vlm_timeout_sec', 3.0)                  # 넘으면 버리고 규칙 결과
         p('vlm_max_calls_per_spot', 2)
@@ -350,6 +351,8 @@ class RobotNode(Node):
         self._vlm_lock = threading.Lock()
         self._vlm_frame = None            # (msg, monotonic) — 최신 카메라 프레임 1장 (디코딩은 물을 때만)
         self._vlm_result = None           # 스레드가 넣는 (finding, view, reason, answer, error)
+        # 후보만 보이는 자세 미확정에서 멈추기는 VLM 이 켜졌을 때만 (꺼지면 규칙만과 완전히 같음)
+        self.pcfg.vlm_candidate_stop = bool(self.vlm_enabled and g('vlm_candidate_stop'))
         if self.vlm_enabled:
             self.vlm = VlmClient(g('vlm_url'), timeout=self.vlm_timeout, images=g('vlm_images'))
             topic = g('vlm_camera_topic') or g('stream_topic')
@@ -622,11 +625,19 @@ class RobotNode(Node):
         f.vlm_pending_since = None
         if ans is None:
             self.get_logger().info(f'[VLM] {reason} → 실패 ({err}) → 규칙 결과 사용')
+            if view == 0:
+                f.vlm_failed = True
             return
         stale = '' if f is self.finding else ' (지난 후보, 버림)'
         self.get_logger().info(f'[VLM] {reason} → {ans.short()} (지연 {ans.latency:.1f}s, 시점 {view}){stale}')
         if f is self.finding:
             f.add_vlm(ans.as_dict(), view=view)
+
+    def _vlm_ask_after_approach(self, f, approached):
+        """후보 멈춤(CAND_TRIGGER)이 멀어서 다가갔으면, 관찰을 시작할 때 바로 묻는다 (못 물으면 곧 지나감)."""
+        if approached and f.trigger == CAND_TRIGGER and self.vlm_enabled and 0 not in f.vlm_asked:
+            if not self._vlm_ask(f, CAND_TRIGGER, self._fresh_obs()):
+                f.vlm_failed = True
 
     def _vlm_hold(self, f, d, o):
         """다시 보기·마지막 판단 직전이면 VLM 답을 기다리며 이 자리에 머문다 (최대 timeout + 1초).
@@ -1267,6 +1278,8 @@ class RobotNode(Node):
             if f.position is not None and pose is not None:
                 f.distance = math.hypot(f.position[0] - pose[0], f.position[1] - pose[1])
             d = decide(f.summary(now), self.pcfg)
+            # 멈춘 이유 (접근은 '_far' 를 뗀 이유). 후보 멈춤을 VLM 답으로 거둘 때 정책이 본다
+            f.trigger = d.reason[:-4] if d.reason.endswith('_far') else d.reason
             if d.skill == 'approach':
                 ax, ay, yaw = point_toward(f.position, pose[:2], self.observe_dist)
                 if self._spot_ok(ax, ay):
@@ -1296,13 +1309,16 @@ class RobotNode(Node):
                 self.get_logger().info(f'[경로 B] {d.reason}: {o.get("frame_posture")} conf={o.get("frame_conf")} '
                                        f'surface={f.surface} 위치={self._fmt(pos)} → 정지·관찰')
                 if d.reason in VLM_REASONS:
-                    self._vlm_ask(f, d.reason, o)      # 답은 관찰하는 동안 들어옴 (기다리지 않음)
+                    asked = self._vlm_ask(f, d.reason, o)   # 답은 관찰하는 동안 들어옴 (기다리지 않음)
+                    if not asked and d.reason == CAND_TRIGGER:
+                        f.vlm_failed = True            # 못 물음 → 규칙만일 때처럼 곧 지나감
             return
         f = self.finding
         self._vlm_collect()
         if self.sub == 'repositioning':
             if self.nav.state == ARRIVED:
-                if f.phase == 'approaching':
+                approached = f.phase == 'approaching'
+                if approached:
                     self.get_logger().info('[경로 B] 접근 도착 → 관찰')
                 else:
                     f.repositions += 1
@@ -1311,6 +1327,7 @@ class RobotNode(Node):
                 f.start_observing(now)
                 self._note_view(f)
                 self.sub = 'observing'
+                self._vlm_ask_after_approach(f, approached)
             elif self.nav.state == NAV_FAILED or self.nav.state == 'idle':
                 self._next_reposition_goal(f, now)
             return
@@ -1396,11 +1413,13 @@ class RobotNode(Node):
         if not self._repo_goals:
             # 갈 곳이 없으면 이 자리에서 관찰 (다시 보기였다면 한 번 본 것으로 쳐서 정책이 횟수를 보고 포기)
             self.get_logger().info('[경로 B] 목표 지점에 갈 수 없음 → 이 자리에서 관찰')
-            if f.phase != 'approaching':
+            approached = f.phase == 'approaching'
+            if not approached:
                 f.repositions += 1
             f.start_observing(now)
             self._note_view(f)
             self.sub = 'observing'
+            self._vlm_ask_after_approach(f, approached)
             return
         x, y, yaw = self._repo_goals.pop(0)
         self.get_logger().info(f'[경로 B] 다시 보기: ({x:.2f}, {y:.2f}) 에서 사람 {self._fmt(f.position)} 쪽 바라봄')

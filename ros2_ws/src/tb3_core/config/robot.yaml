@@ -147,6 +147,7 @@ tb3_robot:
     vlm_url: http://127.0.0.1:8090         # llama-server (tools/vlm/serve.sh)
     vlm_timeout_sec: 3.0                   # 넘으면 버리고 규칙 결과
     vlm_max_calls_per_spot: 2              # 후보 한 자리당 최대 호출 수 (같은 시점 중복 호출 없음)
+    vlm_candidate_stop: true               # 켜졌을 때 후보(0.30~0.55)+바닥 sitting/unknown 에서도 멈춰 묻기. VLM 이 아니라면 바로 순찰 (비교 실험 10절)
     vlm_images: full                       # full(전체 한 장) / both / crop. both·crop 은 자른 가장자리를 frame_edge 가림으로 답함 (12/19)
     vlm_camera_topic: ''                   # 빈 값 = stream_topic (실물은 real_overrides.yaml 의 압축 토픽)
     vlm_camera_msg_type: ''

@@ -256,3 +256,107 @@ def test_client_ok_bad_and_timeout():
 def test_client_unreachable_returns_none():
     c = VlmClient('http://127.0.0.1:9', timeout=0.5)
     assert c.ask(np.zeros((10, 10, 3), np.uint8)) is None and c.last_error
+
+
+# ---------------------------------------------------------------- ⑤ 후보(0.30~0.55)만 보이는 자세 미확정 (10절 제안 a)
+from tb3_core.policy import CAND_TRIGGER  # noqa: E402
+
+CAND_UNKNOWN = obs(detected=False, candidate=True, posture='unknown', lying=False, conf=0.47)
+
+
+def patrol_decision(o, cfg, surface='floor', zone=None, box_cut=False):
+    f = Finding(cfg)
+    f.update(o, 0.0, (surface, zone, (1.0, 0.0), box_cut))
+    return decide(f.summary(0.0), cfg)
+
+
+def test_candidate_stop_only_when_vlm_on():
+    off = patrol_decision(CAND_UNKNOWN, PolicyConfig())
+    assert off.skill == 'continue_patrol'                  # VLM 꺼짐 = 기존과 같음 (확정 0.55 필요)
+    on = PolicyConfig(vlm_candidate_stop=True)
+    d = patrol_decision(CAND_UNKNOWN, on)
+    assert (d.skill, d.reason) == ('stop_and_observe', CAND_TRIGGER)
+    sit = obs(detected=False, candidate=True, posture='sitting', lying=False, conf=0.4)
+    assert patrol_decision(sit, on).reason == CAND_TRIGGER
+    # 서 있음·가구 위·누워도 되는 구역·박스 잘림(가까이 선 사람)·0.30 미만은 멈추지 않음
+    stand = obs(detected=False, candidate=True, posture='standing', lying=False, conf=0.45)
+    assert patrol_decision(stand, on).skill == 'continue_patrol'
+    assert patrol_decision(CAND_UNKNOWN, on, surface='furniture').skill == 'continue_patrol'
+    assert patrol_decision(CAND_UNKNOWN, on, zone='bed').skill == 'continue_patrol'
+    assert patrol_decision(CAND_UNKNOWN, on, box_cut=True).skill == 'continue_patrol'
+    weak = obs(detected=False, candidate=False, posture='unknown', lying=False, conf=0.2)
+    assert patrol_decision(weak, on).skill == 'continue_patrol'
+    # 확정 검출이면 예전 규칙(unclear_posture_on_floor)이 먼저
+    sure = obs(detected=True, posture='unknown', lying=False, conf=0.7)
+    assert patrol_decision(sure, on).reason == 'unclear_posture_on_floor'
+
+
+def cand_stop(cfg, vlm=None, failed=False, seq=None):
+    f = Finding(cfg)
+    f.trigger = CAND_TRIGGER
+    f.start_observing(0.0)
+    if vlm is not None:
+        f.add_vlm(vlm, view=0)
+    f.vlm_failed = failed
+    trace = []
+    d, t = run(f, seq or [(15, CAND_UNKNOWN, FLOOR)], cfg=cfg, trace=trace)
+    return d, trace, f
+
+
+def test_candidate_stop_withdrawn_when_vlm_says_not_fallen():
+    cfg = PolicyConfig(vlm_candidate_stop=True)
+    for v in (ans(person='no', posture='unclear', surface='unclear'), ans(posture='standing'),
+              ans(posture='sitting'), ans(surface='bed')):
+        d, _, _ = cand_stop(cfg, vlm=v)
+        assert (d.skill, d.reason) == ('dismiss', 'vlm_candidate_not_fallen'), v
+    d, _, _ = cand_stop(cfg, failed=True)                  # 답 못 받음 → 규칙만일 때처럼 지나감
+    assert (d.skill, d.reason) == ('dismiss', 'vlm_candidate_not_fallen')
+
+
+def test_candidate_stop_waits_while_answer_pending():
+    cfg = PolicyConfig(vlm_candidate_stop=True)
+    f = Finding(cfg)
+    f.trigger = CAND_TRIGGER
+    f.start_observing(0.0)
+    d, _ = run(f, [(3.0, CAND_UNKNOWN, FLOOR)], cfg=cfg)
+    assert d.skill == 'keep_observing'                    # 답 대기 중에는 거두지 않음
+
+
+def test_candidate_stop_continues_and_escalates_when_vlm_sees_fallen():
+    cfg = PolicyConfig(vlm_candidate_stop=True)
+    for v in (ans(), ans(posture='unclear'), ans(surface='unclear')):
+        d, trace, _ = cand_stop(cfg, vlm=v)
+        assert (d.skill, d.reason) == ('reposition', 'posture_unclear_change_viewpoint'), v
+        assert ('dismiss', 'vlm_candidate_not_fallen', 'emergency') not in trace
+    # 머리가 카메라 쪽 누움: 모든 시점에서 후보 unknown, VLM 은 처음 시점에서 바닥 누움 → 마지막 판단 suspected
+    script = [[(10, CAND_UNKNOWN, FLOOR)]] * 3
+    cfg_f = PolicyConfig(vlm_candidate_stop=True)
+    f, t = Finding(cfg_f), 0.0
+    f.trigger = CAND_TRIGGER
+    for view, seq in enumerate(script):
+        f.start_observing(t)
+        if view == 0:
+            f.add_vlm(ans(), view=0)
+        d, t = run(f, seq, t0=t, cfg=cfg_f)
+        if d.skill != 'reposition':
+            break
+        f.repositions += 1
+    assert d.skill == 'report_emergency' and d.severity == 'suspected'
+
+
+def test_candidate_stop_rules_win_when_yolo_sees_more():
+    cfg = PolicyConfig(vlm_candidate_stop=True)
+    # VLM 이 아니라고 해도, 멈춘 뒤 YOLO 가 바닥 누움을 확정하면 규칙대로 신고 (VLM 은 신고를 막지 못함)
+    d, _, _ = cand_stop(cfg, vlm=ans(person='no', posture='unclear', surface='unclear'),
+                        seq=[(15, obs(), FLOOR)])
+    assert d.skill == 'report_emergency' and d.reason == 'lying_on_floor_still'
+    # YOLO 가 확정 검출(앉음)을 봤으면 거두지 않고 규칙대로 다시 보기
+    d, _, _ = cand_stop(cfg, vlm=ans(posture='sitting'), seq=[(15, SITTING, FLOOR)])
+    assert d.skill == 'reposition'
+    # 다른 이유로 멈춘 자리(trigger 가 다름)는 VLM 실패로 거두지 않음
+    f = Finding(cfg)
+    f.trigger = 'unclear_posture_on_floor'
+    f.start_observing(0.0)
+    f.vlm_failed = True
+    d, _ = run(f, [(15, SITTING, FLOOR)], cfg=cfg)
+    assert d.skill == 'reposition'

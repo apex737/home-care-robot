@@ -48,12 +48,19 @@ VLM 보조 판단 (TEAM_SHARED/vlm_ambiguity_plan.md, 기본 꺼짐)
     lost_change_viewpoint 에서 occluded_by != none → '가려짐'으로 기록하고 다시 보기 1번 더 허용
     마지막 판단이 dismiss 로 끝나려는데 person=yes·surface=floor 를 본 적 있음 → suspected 로 올림
     다시 보기 후보 순서는 look_from 으로만 바꾼다 (geometry.look_from_rank, 실제 지점·안전은 costmap)
+  후보만 보이는 자세 미확정 (cfg.vlm_candidate_stop, VLM 이 켜졌을 때만. 12/19 비교 실험 10절 제안 a)
+    순찰 중 후보(0.30~0.55)가 바닥에서 sitting/unknown → stop_and_observe(unclear_candidate_on_floor) + VLM 질문
+    (규칙만이면 여기서 안 멈춘다: 확정 0.55 가 필요. 머리·발이 카메라 쪽 누움이 이렇게 보여 지나쳤다)
+    VLM 이 '바닥에 누운(또는 자세 불명) 사람'이라 하면 → 규칙대로 관찰·다시 보기·마지막 판단
+    아니라고 하거나 답을 못 받았고, 이 자리에서 YOLO 도 확정 검출·누움을 못 봤으면 → dismiss(vlm_candidate_not_fallen)
+    이것은 VLM 이 만든 멈춤만 거두는 것이라 규칙만일 때(지나감)보다 덜 보지 않는다 — 비대칭 원칙 안
 """
 import math
 from dataclasses import dataclass
 
 # robot_node 가 VLM 에 물어보는 순간 (정책 reason). 이 reason 이 처음 나올 때 별도 스레드로 한 번 묻는다
-VLM_REASONS = ('unclear_posture_on_floor', 'posture_unclear_change_viewpoint', 'lost_change_viewpoint')
+CAND_TRIGGER = 'unclear_candidate_on_floor'   # 후보만 보이는 자세 미확정으로 멈춤 (VLM 켜졌을 때만)
+VLM_REASONS = ('unclear_posture_on_floor', 'posture_unclear_change_viewpoint', 'lost_change_viewpoint', CAND_TRIGGER)
 # 마지막 판단(final_call)이 dismiss 로 끝날 때의 why. VLM 답이 하나도 없으면 노드가 이때 한 번 물어본다
 FINAL_CALL_WHY = ('person_lost', 'observe_timeout', 'not_lying_after_repositions', 'person_occluded')
 
@@ -81,6 +88,7 @@ class PolicyConfig:
     suspect_lying_sec: float = 10.0    # 마지막 판단: 바닥 누움 확정 시점 합계 → suspected (12/13 열린 질문: 값)
     cand_views_min: int = 2            # 마지막 판단: 약한 후보만 있을 때 필요한 시점 수
     cand_view_min_sec: float = 1.0     #   … 한 시점에서 후보로 잡힌 최소 시간 (한 프레임 튐 무시)
+    vlm_candidate_stop: bool = False   # 후보(0.30~0.55) + 바닥 sitting/unknown 에서도 멈춰 VLM 에 묻기 (VLM 켜졌을 때만 True)
 
 
 @dataclass
@@ -126,6 +134,9 @@ class Finding:
         self.vlm_calls = 0             # 이 후보(자리)에서 VLM 을 부른 횟수 (robot_node 가 셈, 상한 vlm_max_calls_per_spot)
         self.vlm_asked = set()         # 이미 물어본 시점 번호 (같은 시점 중복 호출 금지)
         self.vlm_pending_since = None  # 답을 기다리는 중이면 요청 시각 (monotonic)
+        self.trigger = None            # 순찰 중 멈춘 이유 (decide 의 stop_and_observe/approach reason, 노드가 채움)
+        self.vlm_failed = False        # 처음 시점 VLM 질문이 실패·타임아웃·못 물음 (후보 멈춤을 거둘 때 씀)
+        self.yolo_seen = False         # 관찰 중 YOLO 확정 검출(0.55)을 본 적 있음 (자리를 옮겨도 유지)
 
     def add_vlm(self, ans, view=None):
         """VLM 답 (VlmAnswer.as_dict() 같은 dict) 하나를 넣는다. None 이면 아무것도 안 함.
@@ -191,6 +202,8 @@ class Finding:
         lying_hint = lying_hint or self._vlm_lying_floor()
         if o.get('candidate') and lying_hint and floor_ok:
             self.cand_view_sec[self.repositions] = self.cand_view_sec.get(self.repositions, 0.0) + dt
+        if o.get('detected'):
+            self.yolo_seen = True
         if not o.get('detected'):
             if o.get('candidate'):
                 # 후보(conf 0.30 이상)는 보이는데 확정(0.55)이 안 됨 = 이 각도에선 불확실 → 다시 보기 대상
@@ -278,6 +291,9 @@ class Finding:
             'cand_floor_views': sum(1 for v in self.cand_view_sec.values() if v >= self.cfg.cand_view_min_sec),
             'vlm': None if self.vlm is None else dict(self.vlm, view=self.vlm_view),
             'vlm_floor_person': self.vlm_floor_person,
+            'trigger': self.trigger,
+            'vlm_failed': self.vlm_failed,
+            'yolo_seen': self.yolo_seen,
         }
 
 
@@ -293,6 +309,25 @@ def final_call(s, cfg, why):
     return Decision('dismiss', why)
 
 
+def vlm_says_fallen(v):
+    """VLM 답이 '바닥에 누운 사람(또는 자세를 모르는 사람)'인가. 후보 멈춤을 이어 갈 근거."""
+    return (v.get('person') == 'yes' and v.get('posture') in ('lying', 'unclear') and
+            v.get('surface') in ('floor', 'unclear'))
+
+
+def withdraw_candidate_stop(s):
+    """VLM 때문에 멈춘 후보 자리(CAND_TRIGGER)를 거둘지. 처음 시점에서 VLM 이 넘어짐이 아니라고 했거나
+    답을 못 받았고, YOLO 도 확정 검출·누움을 못 봤을 때만. 그 밖에는 규칙이 정한다."""
+    if s.get('trigger') != CAND_TRIGGER or s['repositions'] != 0:
+        return False
+    if s.get('yolo_seen') or s['lying_confirmed'] or s['lying_floor_total'] > 0 or s.get('cand_floor_views', 0):
+        return False
+    v = s.get('vlm')
+    if v is not None and v.get('view') == 0:
+        return not vlm_says_fallen(v)
+    return bool(s.get('vlm_failed'))
+
+
 def decide(s, cfg=None):
     cfg = cfg or PolicyConfig()
     if s['phase'] == 'patrol':
@@ -306,11 +341,15 @@ def decide(s, cfg=None):
         # 단 박스가 화면 아래에 잘렸으면(가까이 선 사람의 다리가 잘림) 제외
         floor_unclear = (visible_now and bool(s['detected']) and s['posture'] in ('sitting', 'unknown') and
                          s['surface'] == 'floor' and not s.get('box_cut'))
-        if not (lying_hint or floor_unclear):
+        # VLM 이 켜졌을 때만: 후보(0.30~0.55)만 보이는 바닥 위 자세 미확정도 멈춰 VLM 에 묻는다
+        cand_unclear = (cfg.vlm_candidate_stop and visible_now and not s['detected'] and
+                        s.get('frame_posture') in ('sitting', 'unknown') and s['surface'] == 'floor' and
+                        not s.get('box_cut'))
+        if not (lying_hint or floor_unclear or cand_unclear):
             return Decision('continue_patrol', 'nothing_suspicious')
         if s['surface'] == 'furniture' or s['zone']:
             return Decision('continue_patrol', 'lying_allowed_zone')
-        why = 'lying_candidate' if lying_hint else 'unclear_posture_on_floor'
+        why = 'lying_candidate' if lying_hint else 'unclear_posture_on_floor' if floor_unclear else CAND_TRIGGER
         if s.get('distance') is not None and s['distance'] > cfg.approach_if_farther:
             return Decision('approach', why + '_far')
         return Decision('stop_and_observe', why)
@@ -318,6 +357,8 @@ def decide(s, cfg=None):
     # observing
     if not s['settled']:
         return Decision('keep_observing', 'settling')
+    if withdraw_candidate_stop(s):
+        return Decision('dismiss', 'vlm_candidate_not_fallen')
     if s['lost_sec'] >= cfg.lost_sec:
         # 주행 중엔 후보로 봤는데 멈춘 자리에선 안 보임 = 이 각도에선 못 잡는 자세일 수 있음
         # (머리·발이 카메라 쪽 누움은 정면에서 미발견) → 다른 각도에서 다시 보기, 횟수를 넘기면 포기

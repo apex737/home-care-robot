@@ -11,6 +11,8 @@ python3 tools/vlm/compare/capture.py ~/tb3_sim_out/vlm_compare
 # 3) 채점 (VLM 서버 필요)
 bash tools/vlm/serve.sh start
 python3 tools/vlm/compare/evaluate.py ~/tb3_sim_out/vlm_compare step/data/vlm/compare
+# 판정 규칙만 바꿨을 때: 저장된 YOLO·VLM 답으로 다시 채점
+python3 tools/vlm/compare/evaluate.py --rescore step/data/vlm/compare
 ```
 
 ## 장면 (90장)
@@ -33,6 +35,7 @@ python3 tools/vlm/compare/evaluate.py ~/tb3_sim_out/vlm_compare step/data/vlm/co
 | A YOLO 단독 | YOLO 확정(conf≥0.55) + 자세 lying = 지금 정책의 누움 확정 |
 | B YOLO+VLM (설계) | A, 또는 **정책이 멈춰 보는데 YOLO 가 누움을 확정 못 한 장면**에서만 VLM 을 불러 `person=yes, posture=lying, surface=floor/unclear` |
 | B' 신고 상한 | B 와 같은 호출에서 `person=yes, surface=floor/unclear` (최종 판단 `vlm_person_on_floor` 로 suspected 신고가 나가는 경우) |
+| C YOLO+VLM (후보 확장, 지금 코드) | B 의 호출 조건에 '후보 0.30~0.55 + sitting/unknown + 박스 안 잘림' 추가 (`vlm_candidate_stop`) |
 | R1 VLM 단독 (참고) | 모든 장면에 VLM |
 | R2 매 장 VLM (참고) | A 또는 R1. 호출 조건을 넓히면 얼마나 더 잡는지 |
 
