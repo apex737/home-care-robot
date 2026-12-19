@@ -141,6 +141,15 @@ tb3_robot:
     ffmpeg: ~/tb3_tools/ffmpeg             # tools/sim/install_stream_tools.sh 로 설치 (sudo 불필요)
     rtsp_base: rtsp://127.0.0.1:8554       # MediaMTX (노트북). 관제 WebRTC: http://<노트북>:8889/<stream_id>
     stream_fps: 10
+
+    # ---- 애매한 경우에만 VLM 보조 판단 (TEAM_SHARED/vlm_ambiguity_plan.md). 비대칭: 신고·더 보기 쪽으로만 바꿈
+    vlm_enabled: false                     # 실물에서 문제가 생기면 끄기만 하면 됨
+    vlm_url: http://127.0.0.1:8090         # llama-server (tools/vlm/serve.sh)
+    vlm_timeout_sec: 3.0                   # 넘으면 버리고 규칙 결과
+    vlm_max_calls_per_spot: 2              # 후보 한 자리당 최대 호출 수 (같은 시점 중복 호출 없음)
+    vlm_images: full                       # full(전체 한 장) / both / crop. both·crop 은 자른 가장자리를 frame_edge 가림으로 답함 (12/19)
+    vlm_camera_topic: ''                   # 빈 값 = stream_topic (실물은 real_overrides.yaml 의 압축 토픽)
+    vlm_camera_msg_type: ''
     # 조명·촬영 LED (12/13 설계 결정 3번·4번). Bool 토픽 → 실물은 Pi GPIO LED 모듈 (구매 전)
     night_light_enabled: true      # 경로 A + 야간(시간대 또는 영상 어두움)이면 조명 켜고 출동. 순찰 중에는 켜지 않음
     night_start_hour: 22

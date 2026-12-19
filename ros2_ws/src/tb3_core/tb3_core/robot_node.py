@@ -30,6 +30,7 @@ Step 6·7 의 접근 정차·captures·end_emergency 보강도 이 노드에 붙
 import json
 import math
 import os
+import threading
 import time
 import uuid
 from dataclasses import fields, replace
@@ -57,13 +58,15 @@ from tb3_core.emergency import EmergencyConfig, EmergencyFlow, PhotoConfig, Phot
 from tb3_core.medication import MedicationConfig, MedicationFlow
 from tb3_core.events import EventIdGen, EventSender, Incident
 from tb3_core.outbox import Outbox
-from tb3_core.geometry import GroundProjector, approach_candidates, disc_points, point_toward, side_views
+from tb3_core.geometry import (GroundProjector, approach_candidates, disc_points, look_from_rank, point_toward,
+                               side_views)
 from tb3_core.streamer import Streamer
 from tb3_core.stuck import StallMonitor, rear_clear, rear_min
 from tb3_core.heartbeat import COMPLETED, FAILED, CommandTracker, HeartbeatBuilder, person_unavailable
 from tb3_core.http_sender import HeartbeatSender
 from tb3_core.patrol import Patrol
-from tb3_core.policy import Finding, PolicyConfig, decide
+from tb3_core.policy import FINAL_CALL_WHY, VLM_REASONS, Finding, PolicyConfig, decide
+from tb3_core.vlm_client import VlmClient
 from tb3_core.spots import UNCERTAIN_DISMISS, SpotMemory
 from tb3_core.incident_store import IncidentStore
 from tb3_core.lights import Lights, dispatch_clip_for, is_night
@@ -216,6 +219,15 @@ class RobotNode(Node):
         p('ffmpeg', '~/tb3_tools/ffmpeg')
         p('rtsp_base', 'rtsp://127.0.0.1:8554')            # MediaMTX (노트북). 관제는 WebRTC :8889/<stream_id>
         p('stream_fps', 10)
+        # 애매한 경우에만 VLM 보조 판단 (TEAM_SHARED/vlm_ambiguity_plan.md). 문제가 생기면 끄기만 하면 됨
+        p('vlm_enabled', False)
+        p('vlm_url', 'http://127.0.0.1:8090')     # llama-server (OpenAI 호환)
+        p('vlm_timeout_sec', 3.0)                  # 넘으면 버리고 규칙 결과
+        p('vlm_max_calls_per_spot', 2)
+        p('vlm_images', 'full')                    # full / both / crop (자른 사진은 frame_edge 가림으로 오답, 12/19)
+        p('vlm_camera_topic', '')                  # 빈 값 = stream_topic
+        p('vlm_camera_msg_type', '')               # 빈 값 = stream_msg_type (raw / compressed)
+        p('vlm_frame_stale_sec', 1.0)              # 이보다 오래된 프레임이면 묻지 않음
         # 조명·촬영 LED (12/13 설계 결정 3번·4번). 실물은 Pi GPIO LED 모듈이 Bool 토픽을 구독
         p('night_light_enabled', True)     # 경로 A + 야간이면 조명 켜고 출동 (순찰 중에는 켜지 않음)
         p('night_start_hour', 22)          # 야간 시간대 (현지 시각, 자정 넘김 가능)
@@ -331,6 +343,20 @@ class RobotNode(Node):
         self.streamer = Streamer(ffmpeg=g('ffmpeg'), rtsp_base=g('rtsp_base'), fps=g('stream_fps'),
                                  logger=self._log_level)
         self._stream_sub = None
+        self.vlm_enabled = g('vlm_enabled')
+        self.vlm_timeout = g('vlm_timeout_sec')
+        self.vlm_max_calls = g('vlm_max_calls_per_spot')
+        self.vlm_frame_stale = g('vlm_frame_stale_sec')
+        self._vlm_lock = threading.Lock()
+        self._vlm_frame = None            # (msg, monotonic) — 최신 카메라 프레임 1장 (디코딩은 물을 때만)
+        self._vlm_result = None           # 스레드가 넣는 (finding, view, reason, answer, error)
+        if self.vlm_enabled:
+            self.vlm = VlmClient(g('vlm_url'), timeout=self.vlm_timeout, images=g('vlm_images'))
+            topic = g('vlm_camera_topic') or g('stream_topic')
+            mtype = g('vlm_camera_msg_type') or g('stream_msg_type')
+            self.create_subscription(CompressedImage if mtype == 'compressed' else Image, topic,
+                                     self._on_vlm_frame, qos_profile_sensor_data)
+            self.get_logger().info(f'[VLM] 보조 판단 켜짐: {g("vlm_url")} timeout={self.vlm_timeout}s 카메라={topic}')
         self.lights = Lights(night_light=g('night_light_enabled'))
         self.night_hours = (g('night_start_hour'), g('night_end_hour'))
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
@@ -540,6 +566,82 @@ class RobotNode(Node):
         if self._aruco_obs is None or now - self._aruco_mono > self.dock_aruco_stale_sec:
             return None
         return self._aruco_obs
+
+    # ------------------------------------------------------------------ VLM 보조 판단 (애매한 경우에만)
+    def _on_vlm_frame(self, msg):
+        self._vlm_frame = (msg, time.monotonic())
+
+    @staticmethod
+    def _decode_bgr(msg):
+        if isinstance(msg, CompressedImage):
+            return cv2.imdecode(np.frombuffer(msg.data, np.uint8), cv2.IMREAD_COLOR)
+        if msg.encoding in ('rgb8', 'bgr8'):
+            a = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.step)[:, :msg.width * 3]
+            a = a.reshape(msg.height, msg.width, 3)
+            return cv2.cvtColor(a, cv2.COLOR_RGB2BGR) if msg.encoding == 'rgb8' else a.copy()
+        return None
+
+    def _vlm_ask(self, f, reason, o):
+        """별도 스레드로 한 번 묻는다 (정책 tick 을 막지 않음). 물었으면 True."""
+        if not self.vlm_enabled or f.vlm_pending_since is not None:
+            return False
+        view = f.repositions
+        if view in f.vlm_asked or f.vlm_calls >= self.vlm_max_calls:
+            return False
+        fr = self._vlm_frame
+        if fr is None or time.monotonic() - fr[1] > self.vlm_frame_stale:
+            self.get_logger().info(f'[VLM] {reason}: 최근 카메라 프레임 없음 → 묻지 않음', throttle_duration_sec=10.0)
+            return False
+        o = o or {}
+        box = o.get('box') if o.get('detected') else o.get('frame_box')
+        size = o.get('image_size')
+        f.vlm_asked.add(view)
+        f.vlm_calls += 1
+        f.vlm_pending_since = time.monotonic()
+
+        def work(msg=fr[0]):
+            try:
+                img = self._decode_bgr(msg)
+                ans = self.vlm.ask(img, box=box, image_size=size)
+                err = self.vlm.last_error
+            except Exception as e:  # noqa: BLE001
+                ans, err = None, f'{type(e).__name__}: {e}'
+            with self._vlm_lock:
+                self._vlm_result = (f, view, reason, ans, err)
+
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def _vlm_collect(self):
+        """스레드가 넣은 답을 지금 Finding 에 반영 (다른 후보의 늦은 답은 버림)."""
+        with self._vlm_lock:
+            r, self._vlm_result = self._vlm_result, None
+        if r is None:
+            return
+        f, view, reason, ans, err = r
+        f.vlm_pending_since = None
+        if ans is None:
+            self.get_logger().info(f'[VLM] {reason} → 실패 ({err}) → 규칙 결과 사용')
+            return
+        stale = '' if f is self.finding else ' (지난 후보, 버림)'
+        self.get_logger().info(f'[VLM] {reason} → {ans.short()} (지연 {ans.latency:.1f}s, 시점 {view}){stale}')
+        if f is self.finding:
+            f.add_vlm(ans.as_dict(), view=view)
+
+    def _vlm_hold(self, f, d, o):
+        """다시 보기·마지막 판단 직전이면 VLM 답을 기다리며 이 자리에 머문다 (최대 timeout + 1초).
+        신고(report_emergency)는 절대 기다리지 않는다."""
+        if not self.vlm_enabled:
+            return False
+        if not ((d.skill == 'reposition' and d.reason in VLM_REASONS) or
+                (d.skill == 'dismiss' and d.reason in FINAL_CALL_WHY)):
+            return False
+        if f.vlm_pending_since is not None:
+            if time.monotonic() - f.vlm_pending_since < self.vlm_timeout + 1.0:
+                return True
+            f.vlm_pending_since = None         # 스레드가 응답을 안 줌 → 규칙대로
+            return False
+        return self._vlm_ask(f, d.reason, o)
 
     def _on_person(self, msg):
         try:
@@ -1193,8 +1295,11 @@ class RobotNode(Node):
                 pos = f.position
                 self.get_logger().info(f'[경로 B] {d.reason}: {o.get("frame_posture")} conf={o.get("frame_conf")} '
                                        f'surface={f.surface} 위치={self._fmt(pos)} → 정지·관찰')
+                if d.reason in VLM_REASONS:
+                    self._vlm_ask(f, d.reason, o)      # 답은 관찰하는 동안 들어옴 (기다리지 않음)
             return
         f = self.finding
+        self._vlm_collect()
         if self.sub == 'repositioning':
             if self.nav.state == ARRIVED:
                 if f.phase == 'approaching':
@@ -1223,6 +1328,9 @@ class RobotNode(Node):
         if (d.skill, d.reason) != self._last_decision:
             self._last_decision = (d.skill, d.reason)
             self.get_logger().info(f'[정책] {d.skill} ({d.reason}) {self._summary_line(f.summary(now))}')
+        if self._vlm_hold(f, d, o):
+            self.get_logger().info(f'[VLM] {d.skill}({d.reason}) 전에 답 기다림', throttle_duration_sec=2.0)
+            return
         if d.skill == 'dismiss' and d.reason in UNCERTAIN_DISMISS:
             # 같은 자리에서 판단 못 하고 지나간 게 반복되면 관제에 넘긴다 (12/13 결정 13번)
             spot = f.position or f.first_position
@@ -1272,7 +1380,12 @@ class RobotNode(Node):
                     diff = min(abs(math.atan2(math.sin(th - v), math.cos(th - v))) for v in seen)
                     if diff >= math.radians(45) and self._spot_ok(gl[0], gl[1]):
                         goals.append((-round(min(diff, math.pi / 2), 1), math.hypot(gl[0] - pose[0], gl[1] - pose[1]), gl))
-            goals.sort(key=lambda t: (t[0], t[1]))
+            v = f.vlm if f.vlm_view == f.repositions else None
+            look = v.get('look_from') if v else 'none'
+            # VLM look_from 은 후보 '순서'만 바꾼다 (지점 자체와 안전은 costmap·_spot_ok 가 정함)
+            goals.sort(key=lambda t: (look_from_rank(t[2], f.position, pose[:2], look), t[0], t[1]))
+            if look in ('left', 'right', 'closer'):
+                self.get_logger().info(f'[VLM] 다시 보기 후보를 look_from={look} 쪽 먼저')
             self._repo_goals = [gl for _, _, gl in goals[:4]]
             self.get_logger().info(f'[경로 B] 다시 보기 후보 {len(goals)}곳 (시도 최대 {len(self._repo_goals)})')
             f.phase = 'repositioning'
@@ -1328,7 +1441,9 @@ class RobotNode(Node):
         return (f'posture={s["posture"]} lying={s["lying_confirmed"]} act={s["activity"]} surface={s["surface"]} '
                 f'zone={s["zone"]} still={s["still_sec"]}s not_lying={s["not_lying_sec"]}s repos={s["repositions"]} '
                 f'moved={s["moved"]} floor_lying={s["lying_floor_total"]}s/{s["floor_lying_elapsed"]}s upright={s["upright_sec"]}s '
-                f'others={s["others_near"]}')
+                f'others={s["others_near"]}' +
+                (f' vlm={s["vlm"]["person"]}/{s["vlm"]["posture"]}/{s["vlm"]["surface"]}/{s["vlm"]["occluded_by"]}'
+                 if s.get('vlm') else ''))
 
     # ------------------------------------------------------------------ 응급
     @staticmethod

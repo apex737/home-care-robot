@@ -40,9 +40,22 @@ LLM 에게 '같은 스킬 목록에서 고르게' 하려면 decide() 만 바꾸�
     약한 누움 후보(0.30)만 → 서로 다른 시점 cand_views_min 곳 이상에서 각각 cand_view_min_sec 이상 잡혔으면 suspected
       (물체 오검출은 보통 한 각도에서만 잡힘). 아니면 dismiss
     단 서 있음·누워도 되는 구역·자세 회복은 dismiss
+
+VLM 보조 판단 (TEAM_SHARED/vlm_ambiguity_plan.md, 기본 꺼짐)
+  robot_node 가 애매한 순간(VLM_REASONS)에만 사진 한 장을 물어 Finding.add_vlm() 으로 넣는다. 답이 없으면(None)
+  결과는 지금과 완전히 같다. 비대칭 원칙: VLM 은 결론을 위험 쪽(신고·더 보기)으로만 바꾼다. 신고를 취소하지 못함.
+    관찰 중 person=yes·posture=lying·바닥 → 그 시점을 약한 누움 후보로 셈 (마지막 판단의 cand_floor_views)
+    lost_change_viewpoint 에서 occluded_by != none → '가려짐'으로 기록하고 다시 보기 1번 더 허용
+    마지막 판단이 dismiss 로 끝나려는데 person=yes·surface=floor 를 본 적 있음 → suspected 로 올림
+    다시 보기 후보 순서는 look_from 으로만 바꾼다 (geometry.look_from_rank, 실제 지점·안전은 costmap)
 """
 import math
 from dataclasses import dataclass
+
+# robot_node 가 VLM 에 물어보는 순간 (정책 reason). 이 reason 이 처음 나올 때 별도 스레드로 한 번 묻는다
+VLM_REASONS = ('unclear_posture_on_floor', 'posture_unclear_change_viewpoint', 'lost_change_viewpoint')
+# 마지막 판단(final_call)이 dismiss 로 끝날 때의 why. VLM 답이 하나도 없으면 노드가 이때 한 번 물어본다
+FINAL_CALL_WHY = ('person_lost', 'observe_timeout', 'not_lying_after_repositions', 'person_occluded')
 
 SKILLS = ('continue_patrol', 'stop_and_observe', 'approach', 'keep_observing', 'reposition', 'report_emergency',
           'dismiss')
@@ -106,6 +119,31 @@ class Finding:
         self.distance = None           # 로봇 → 사람 추정 거리 (m), 노드가 채움
         self.approached = False
         self.box_cut = False           # 사람 박스가 영상 아래 끝에 잘림 (가까이 서 있으면 다리가 잘려 자세 unknown)
+        self.vlm = None                # 가장 최근 VLM 답 (dict). None = 묻지 않았거나 실패 → 규칙만
+        self.vlm_view = None           # 그 답을 받은 시점 번호 (repositions)
+        self.vlm_floor_person = False  # 이 후보에서 VLM 이 '바닥에 사람'이라고 답한 적 있음 (시점을 옮겨도 유지)
+        self.vlm_occluded = False      # VLM 이 가려짐이라고 답한 적 있음 (로그·기록용)
+        self.vlm_calls = 0             # 이 후보(자리)에서 VLM 을 부른 횟수 (robot_node 가 셈, 상한 vlm_max_calls_per_spot)
+        self.vlm_asked = set()         # 이미 물어본 시점 번호 (같은 시점 중복 호출 금지)
+        self.vlm_pending_since = None  # 답을 기다리는 중이면 요청 시각 (monotonic)
+
+    def add_vlm(self, ans, view=None):
+        """VLM 답 (VlmAnswer.as_dict() 같은 dict) 하나를 넣는다. None 이면 아무것도 안 함.
+        view: 사진을 찍은 시점 번호 (기본 = 지금 repositions). 답이 늦게 와도 찍은 시점의 증거로만 쓴다."""
+        if not ans:
+            return
+        self.vlm = dict(ans)
+        self.vlm_view = self.repositions if view is None else view
+        if ans.get('person') == 'yes' and ans.get('surface') == 'floor':
+            self.vlm_floor_person = True
+        if ans.get('occluded_by', 'none') != 'none':
+            self.vlm_occluded = True
+
+    def _vlm_lying_floor(self):
+        """지금 시점의 VLM 답이 '바닥에 누운 사람'인가 (다른 시점에서 받은 답은 이 시점 증거로 안 씀)."""
+        v = self.vlm
+        return (v is not None and self.vlm_view == self.repositions and v.get('person') == 'yes' and
+                v.get('posture') == 'lying' and v.get('surface') in ('floor', 'unclear'))
 
     def reset_counters(self):
         self.still_sec = 0.0
@@ -149,6 +187,8 @@ class Finding:
         o = self.obs
         floor_ok = self.surface != 'furniture' and not self.zone
         lying_hint = o.get('lying_confirmed') or (o.get('cand_lying_ratio') or 0.0) >= self.cfg.cand_lying_ratio
+        # VLM 이 이 시점에서 '바닥에 누운 사람'이라고 했으면 YOLO 자세가 애매해도 후보로 셈 (위험 쪽으로만)
+        lying_hint = lying_hint or self._vlm_lying_floor()
         if o.get('candidate') and lying_hint and floor_ok:
             self.cand_view_sec[self.repositions] = self.cand_view_sec.get(self.repositions, 0.0) + dt
         if not o.get('detected'):
@@ -236,6 +276,8 @@ class Finding:
             'floor_lying_elapsed': 0.0 if self.floor_lying_first is None else round(now - self.floor_lying_first, 1),
             'moved_ever': self.moved_ever,
             'cand_floor_views': sum(1 for v in self.cand_view_sec.values() if v >= self.cfg.cand_view_min_sec),
+            'vlm': None if self.vlm is None else dict(self.vlm, view=self.vlm_view),
+            'vlm_floor_person': self.vlm_floor_person,
         }
 
 
@@ -245,6 +287,9 @@ def final_call(s, cfg, why):
         return Decision('report_emergency', f'lying_on_floor_unconfirmed({why})', severity='suspected')
     if s.get('cand_floor_views', 0) >= cfg.cand_views_min:
         return Decision('report_emergency', f'lying_candidate_multi_view({why})', severity='suspected')
+    # VLM 보조: 규칙으로는 dismiss 인데 VLM 이 '바닥에 사람'을 본 적 있으면 suspected 로 올림 (내리지는 못함)
+    if s.get('vlm_floor_person') and s.get('surface') != 'furniture' and not s.get('zone'):
+        return Decision('report_emergency', f'vlm_person_on_floor({why})', severity='suspected')
     return Decision('dismiss', why)
 
 
@@ -276,6 +321,12 @@ def decide(s, cfg=None):
     if s['lost_sec'] >= cfg.lost_sec:
         # 주행 중엔 후보로 봤는데 멈춘 자리에선 안 보임 = 이 각도에선 못 잡는 자세일 수 있음
         # (머리·발이 카메라 쪽 누움은 정면에서 미발견) → 다른 각도에서 다시 보기, 횟수를 넘기면 포기
+        v = s.get('vlm')
+        if v and v.get('view') == s['repositions'] and v.get('occluded_by', 'none') != 'none':
+            # VLM: 사라진 게 아니라 가려짐 → 다시 보기를 1번 더 허용 (더 보기 = 위험 쪽)
+            if s['repositions'] < cfg.max_repositions + 1:
+                return Decision('reposition', 'occluded_change_viewpoint')
+            return final_call(s, cfg, 'person_occluded')
         if s['repositions'] < cfg.max_repositions:
             return Decision('reposition', 'lost_change_viewpoint')
         return final_call(s, cfg, 'person_lost')

@@ -128,3 +128,18 @@ def approach_candidates(target, robot_xy, dist, n, cost_fn, ok_fn=None, step_deg
                 if len(out) >= n:
                     break
     return out
+
+
+def look_from_rank(goal, target, robot_xy, look_from):
+    """다시 보기 후보 goal(x, y, …)이 VLM 의 look_from 과 맞으면 0, 아니면 1 (정렬 키. 후보 순서만 바꾼다).
+    left/right 는 로봇 카메라 영상 기준: 사람을 바라보는 로봇의 왼쪽으로 돌아가는 지점이 left.
+    (사람 둘레 각도로는 지금 방향에서 음수 쪽 = 왼쪽, 양수 쪽 = 오른쪽.) closer 는 지금보다 사람에 가까운 지점."""
+    if look_from not in ('left', 'right', 'closer'):
+        return 0
+    tx, ty = target
+    if look_from == 'closer':
+        return 0 if math.hypot(goal[0] - tx, goal[1] - ty) < math.hypot(robot_xy[0] - tx, robot_xy[1] - ty) else 1
+    base = math.atan2(robot_xy[1] - ty, robot_xy[0] - tx)
+    th = math.atan2(goal[1] - ty, goal[0] - tx)
+    rel = math.atan2(math.sin(th - base), math.cos(th - base))
+    return 0 if (rel < 0) == (look_from == 'left') else 1
