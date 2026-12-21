@@ -7,6 +7,7 @@ ROS 에 의존하지 않는 순수 파이썬이라 윈도우에서도 pytest 로
     rooms.goal_of('bedroom')    # (x, y, yaw 또는 None) 또는 None(없는 방)
     rooms.in_lying_zone(1.7, 0.6)   # 'bed' / 'sofa' / None
 """
+import math
 import yaml
 
 
@@ -67,6 +68,28 @@ class RoomMap:
 
     def goal_of(self, room):
         return self.goals.get(room)
+
+    def bed_in_sight(self, robot_xy, pos, margin=0.10, overshoot=0.30, step=0.02):
+        """낮은 침대 위 사람 찾기 (12/21 실물: 침대 10cm, 카메라 10.6cm).
+
+        박스 아래점이 침대 높이에 떠 있으면 바닥 투영 pos 가 벽을 뚫고 수 m 밖으로 나간다 → 바닥에 있는 게 아니다.
+        pos 가 벽보다 overshoot 넘게 멀고, 로봇에서 그 방향으로 벽까지 가는 길에 누워도 되는 구역이 있으면
+        (구역 이름, 구역 안 첫 지점). 아니면 None → 바닥에 쓰러진 사람은 pos 가 방 안이라 여기 해당하지 않는다.
+        """
+        dx, dy = pos[0] - robot_xy[0], pos[1] - robot_xy[1]
+        dist = math.hypot(dx, dy)
+        if dist < step or self.room_of(*robot_xy) is None or self.room_of(*pos) is not None:
+            return None
+        hit, d = None, 0.0
+        while d < dist:
+            x, y = robot_xy[0] + dx * d / dist, robot_xy[1] + dy * d / dist
+            if self.room_of(x, y) is None:
+                return hit if dist - d > overshoot else None
+            if hit is None:
+                name = self.in_lying_zone(x, y, margin=margin)
+                hit = (name, (x, y)) if name else None
+            d += step
+        return None
 
     def in_lying_zone(self, x, y, margin=0.0):
         """누워도 되는 구역(침대·소파) 이름. margin 만큼 바깥까지 구역으로 본다(사각형 구역 기준 근사)."""

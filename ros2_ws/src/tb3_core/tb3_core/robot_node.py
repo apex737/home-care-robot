@@ -738,7 +738,12 @@ class RobotNode(Node):
         pos, surface = self.proj.person_ground(box, o.get('image_size'), pose)
         zone = self.rooms.in_lying_zone(pos[0], pos[1], margin=self.zone_margin) if pos else None
         size = o.get('image_size') or [0, 0]
-        return surface, zone, pos, box[3] >= size[1] - 2
+        cut = box[3] >= size[1] - 2
+        if pos and zone is None and not cut:
+            hit = self.rooms.bed_in_sight(pose[:2], pos)
+            if hit is not None:                      # 낮은 침대 위: 바닥이 아니라 침대에 누움 (수면)
+                (zone, pos), surface = hit, 'furniture'
+        return surface, zone, pos, cut
 
     def _person(self):
         """heartbeat person 필드. 비전 노드가 없거나 관찰이 오래됐으면 관찰 불가(detected=null).
@@ -1349,6 +1354,8 @@ class RobotNode(Node):
         if (d.skill, d.reason) != self._last_decision:
             self._last_decision = (d.skill, d.reason)
             self.get_logger().info(f'[정책] {d.skill} ({d.reason}) {self._summary_line(f.summary(now))}')
+            if d.reason == 'lying_allowed_zone':
+                self.get_logger().info(f'[수면] {f.zone or "가구"} 위에 누움 → 수면으로 보고 신고하지 않음')
         if self._vlm_hold(f, d, o):
             self.get_logger().info(f'[VLM] {d.skill}({d.reason}) 전에 답 기다림', throttle_duration_sec=2.0)
             return
