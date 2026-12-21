@@ -11,7 +11,7 @@
 <h2>부품 표시</h2><div id="layers"></div>
 <hr><label><input type="checkbox" id="ghost">상판과 깔때기 반투명</label>
 <label><input type="checkbox" id="scan">스캔 평면과 기둥 그림자</label>
-<div class="note"><b>체결 간격 128 × 146 mm</b>앞뒤 128 · 좌우 146 · 관통홀 Ø3.7<br>판 아래 높이 65 · 깔때기 삽입 1.2<br>상판부터 입구까지 150.8 mm</div>
+<div class="note"><b>체결 간격 128 × 146 mm</b>앞뒤 128 · 좌우 146 · 관통홀 Ø3.7<br>가이드 높이 3.8 · 홈 깊이 1.2<br>깔때기 삽입 5 · 한쪽 여유 0.3<br>상판부터 입구까지 150.8 mm</div>
 <p>센서와 체결 부품은 간섭 검토용 근사 형상입니다. 순정 상판의 생략된 구멍 네 곳은 조립도 치수로 복원했습니다.</p>
 <a href="../mounting.pdf" target="_blank">체결 안내서 및 1:1 도면 ↗</a>
 </aside><section id="stage"><canvas id="cv"></canvas>

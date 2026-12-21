@@ -23,7 +23,7 @@ def bore(s):
         s -= cyl(D,10,-1).translate((x,y,0))
     return s
 
-def save(name, solid, count, size, check_holes=False):
+def save(name, solid, count, size, bore_depth=None):
     assert len(solid.decompose())==count and solid.volume()>0
     mesh=solid.to_mesh()
     t=np.asarray(mesh.vert_properties[:,:3][mesh.tri_verts],dtype='<f4')
@@ -45,25 +45,38 @@ def save(name, solid, count, size, check_holes=False):
     edges=np.stack((ids, np.roll(ids,-1,axis=1)),2).reshape(-1,2)
     assert np.all(np.unique(np.sort(edges,axis=1),axis=0,return_counts=True)[1]==2)
     assert set(map(tuple,edges))==set(map(tuple,edges[:,::-1]))
-    if check_holes:
+    if bore_depth is not None:
         for xy in HOLES:
             pts=t.reshape(-1,3)
             r=np.linalg.norm(pts[:,:2]-xy,axis=1)
             ring=pts[r<2]
             assert np.allclose(r[r<2],D/2,atol=.0001) and len(ring)
             assert np.allclose((ring.min(0)+ring.max(0))[:2]/2,xy)
-            assert np.isclose(np.ptp(ring[:,2]),size[2])
+            assert np.allclose([ring[:,2].min(),ring[:,2].max()],[0,bore_depth])
     reports[name]=dict(size_mm=extent.round(3).tolist(),closed_solids=count,
                        volume_cm3=round(solid.volume()/1000,2),triangles=len(t))
     print(name,reports[name])
 
-# 4 mm plate with a shallow adhesive seat. Fit supports before attaching the hopper.
-plate=bore(box(164,4)-box(46.8,2,2.8))
-save("02_plate_M3",plate,1,[164,164,4],True)
+# Keep the seat floor and bolt bearing surfaces at their original heights.
+NECK, CLEARANCE = 46, 0.3
+BASE, RECESS, RISE, WALL, BEVEL = 4, 1.2, 3.8, 2.4, 0.6
+inside = NECK + 2*CLEARANCE
+outside = inside + 2*WALL
+top = BASE + RISE
+floor = BASE - RECESS
+# A 45 degree lead-in widens the opening at the top of the guide.
+scale = (inside + 2*BEVEL)/inside
+lead = Section.square((inside,inside),True).extrude(BEVEL,scale_top=(scale,scale))
+seat = box(inside,top-BEVEL-floor,floor) + lead.translate((0,0,top-BEVEL))
+plate = bore((box(164,BASE) + box(outside,RISE,BASE)) - seat)
+save("02_plate_M3",plate,1,[164,164,top],bore_depth=BASE)
+reports["02_plate_M3"]["guide_mm"] = dict(inner=inside,outer=outside,
+    wall=WALL,rise=RISE,recess=RECESS,insertion=RISE+RECESS,
+    clearance_per_side=CLEARANCE,lead_in=BEVEL)
 # Inverted for printing. Inside 164 -> 40, outside 168 -> 46, slope >= 45 degrees.
 def taper(a,b):
     return Section.square((a,a),True).extrude(63,scale_top=(b/a,b/a))
-hopper=(taper(168,46)+box(46,20,63))-(taper(164,40)+box(40,21,63))
+hopper=(taper(168,NECK)+box(NECK,20,63))-(taper(164,40)+box(40,21,63))
 save("03_funnel_rim_down",hopper,1,[168,168,83])
 def posts(h):
     # 12 mm feet, 8 mm shaft. Top taper grows at 45 degrees.
@@ -79,6 +92,6 @@ save("extension_45mm_x4",posts(45),4,[36,36,45])
 def ring_box(w,h):
     return Solid.cube((w,h,1.2),True).translate((0,0,.6))
 gauge=bore(ring_box(140,158)-ring_box(116,134))
-save("00_fit_gauge_128x146",gauge,1,[140,158,1.2],True)
+save("00_fit_gauge_128x146",gauge,1,[140,158,1.2],bore_depth=1.2)
 (OUT.parent/'check.json').write_text(json.dumps(dict(holes_mm=HOLES,diameter_mm=D,parts=reports),indent=2)+'\n')
 
