@@ -1,0 +1,9 @@
+# 작업 중 생긴 임시·백업·확인용 파일
+_to_delete/
+_backup_*/
+_shots/
+_rc_fix.diff
+__pycache__/
+# homecare_sim.py build 가 다시 만드는 산출물
+_meshes/
+HomeCare_Demo.rdk
