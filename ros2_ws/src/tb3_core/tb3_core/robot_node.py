@@ -65,7 +65,7 @@ from tb3_core.stuck import StallMonitor, rear_clear, rear_min
 from tb3_core.heartbeat import COMPLETED, FAILED, CommandTracker, HeartbeatBuilder, person_unavailable
 from tb3_core.http_sender import HeartbeatSender
 from tb3_core.patrol import Patrol
-from tb3_core.policy import CAND_TRIGGER, FINAL_CALL_WHY, VLM_REASONS, Finding, PolicyConfig, decide
+from tb3_core.policy import CAND_TRIGGER, FINAL_CALL_WHY, VLM_REASONS, Finding, PolicyConfig, ask_vlm_early, decide
 from tb3_core.vlm_client import VlmClient
 from tb3_core.spots import UNCERTAIN_DISMISS, SpotMemory
 from tb3_core.incident_store import IncidentStore
@@ -115,6 +115,7 @@ class RobotNode(Node):
         p('dock_align_min_w', 0.15)        # 이보다 느리면 바퀴 마찰로 안 돎
         p('dock_align_timeout', 10.0)      # yaw 맞춤 상한 (s). 넘었을 때 오차가 dock_align_max_err 안이면 진입
         p('dock_align_max_err', 0.35)      #   … 넘거나 위치를 모르면 진입하지 않고 실패 (재시도 대기)
+        p('dock_handoff_dist', 0.0)        # NAV2 이동 중 독 앞 목표점에 이만큼 들어오면 방향 맞추기를 독 정렬(마커)에 넘김 (m, 0 = 끔)
         p('dock_retry_sec', 15.0)          # 독 가기·진입 실패 뒤 다시 시도까지 (s)
         p('dock_left_margin', 0.10)        # docked 인데 정면 거리가 정차 기준 + 여유 + 이 값보다 2초 이어 멀면 독에서 밀려난 것으로 봄
         p('dock_heading_gain', 2.5)        # 진입·이탈 직진 중 벽 수직 방향 유지 (rad/s per rad)
@@ -223,6 +224,7 @@ class RobotNode(Node):
         p('stream_fps', 10)
         # 애매한 경우에만 VLM 보조 판단 (TEAM_SHARED/vlm_ambiguity_plan.md). 문제가 생기면 끄기만 하면 됨
         p('vlm_enabled', False)
+        p('vlm_fast_suspect', True)        # YOLO 누움 후보 + VLM 바닥 누움 일치 → 바로 suspected (vlm_enabled 일 때만)
         p('vlm_candidate_stop', True)          # VLM 이 켜졌을 때 후보(0.30~0.55) + 바닥 sitting/unknown 에서도 멈춰 묻기
         p('vlm_url', 'http://127.0.0.1:8090')     # llama-server (OpenAI 호환)
         p('vlm_timeout_sec', 3.0)                  # 넘으면 버리고 규칙 결과
@@ -230,6 +232,7 @@ class RobotNode(Node):
         p('vlm_images', 'full')                    # full / both / crop (자른 사진은 frame_edge 가림으로 오답, 12/19)
         p('vlm_camera_topic', '')                  # 빈 값 = stream_topic
         p('vlm_camera_msg_type', '')               # 빈 값 = stream_msg_type (raw / compressed)
+        p('vlm_save_dir', '')                      # VLM 에 보낸 사진을 여기에 남김 (빈 값 = 안 남김, 원인 확인용)
         p('vlm_frame_stale_sec', 1.0)              # 이보다 오래된 프레임이면 묻지 않음
         # 조명·촬영 LED (12/13 설계 결정 3번·4번). 실물은 Pi GPIO LED 모듈이 Bool 토픽을 구독
         p('night_light_enabled', True)     # 경로 A + 야간이면 조명 켜고 출동 (순찰 중에는 켜지 않음)
@@ -350,10 +353,12 @@ class RobotNode(Node):
         self.vlm_timeout = g('vlm_timeout_sec')
         self.vlm_max_calls = g('vlm_max_calls_per_spot')
         self.vlm_frame_stale = g('vlm_frame_stale_sec')
+        self.vlm_save_dir = os.path.expanduser(g('vlm_save_dir'))
         self._vlm_lock = threading.Lock()
         self._vlm_frame = None            # (msg, monotonic) — 최신 카메라 프레임 1장 (디코딩은 물을 때만)
         self._vlm_result = None           # 스레드가 넣는 (finding, view, reason, answer, error)
         # 후보만 보이는 자세 미확정에서 멈추기는 VLM 이 켜졌을 때만 (꺼지면 규칙만과 완전히 같음)
+        self.pcfg.vlm_fast_suspect = bool(self.vlm_enabled and g('vlm_fast_suspect'))
         self.pcfg.vlm_candidate_stop = bool(self.vlm_enabled and g('vlm_candidate_stop'))
         if self.vlm_enabled:
             self.vlm = VlmClient(g('vlm_url'), timeout=self.vlm_timeout, images=g('vlm_images'))
@@ -426,6 +431,7 @@ class RobotNode(Node):
         self._dock_center = False          # 진입 중 가이드·홈 안에 들어와 라이다 가운데 맞춤으로 바꿨나
         self._undock_retry = False         # 이탈 끼임 뒤 한 번 더 후진했나
         self._dock_far_since = None
+        self.dock_handoff_dist = float(g('dock_handoff_dist'))
         self.dock_align_timeout, self.dock_retry_sec = g('dock_align_timeout'), g('dock_retry_sec')
         self.dock_heading_gain, self.dock_heading_max_w = g('dock_heading_gain'), g('dock_heading_max_w')
         self.dock_line_gain, self.dock_line_max_turn = g('dock_line_gain'), g('dock_line_max_turn')
@@ -611,6 +617,10 @@ class RobotNode(Node):
                 img = self._decode_bgr(msg)
                 ans = self.vlm.ask(img, box=box, image_size=size)
                 err = self.vlm.last_error
+                if self.vlm_save_dir and img is not None:
+                    os.makedirs(self.vlm_save_dir, exist_ok=True)
+                    name = f'{time.strftime("%H%M%S")}_{ans.person if ans else "fail"}_view{view}.jpg'
+                    cv2.imwrite(os.path.join(self.vlm_save_dir, name), img)
             except Exception as e:  # noqa: BLE001
                 ans, err = None, f'{type(e).__name__}: {e}'
             with self._vlm_lock:
@@ -1007,7 +1017,15 @@ class RobotNode(Node):
                 self.cmd_pub.publish(Twist())
             return False
         if ph == 'to_front':
-            if self.nav.state == 'arrived':
+            pose = self.nav.pose() if self.dock_handoff_dist > 0 and self.nav.state == 'moving' else None
+            near = pose is not None and math.hypot(pose[0] - self.rooms.dock_front[0],
+                                                   pose[1] - self.rooms.dock_front[1]) <= self.dock_handoff_dist
+            if near:
+                # NAV2 는 도착 자리에서 방향을 맞추느라 좌우로 오감 (12/21 실물 약 15초). 방향은 align 이 마커로 다시 맞춘다
+                self.nav.cancel()
+                self.cmd_pub.publish(Twist())
+                self.get_logger().info(f'[독] 독 앞 {self.dock_handoff_dist:.2f}m 안 → 방향 맞추기를 독 정렬로 넘김')
+            if near or self.nav.state == 'arrived':
                 self._aruco_obs = None
                 self._set_dock_camera(True)
                 self.dock_phase, self._dock_t0 = 'align', now
@@ -1350,7 +1368,10 @@ class RobotNode(Node):
         f.update(o or {}, now, self._ground(o, pose) if o else None)
         if o and o.get('others_near'):
             self._others_posture = o.get('others_posture')
-        d = decide(f.summary(now), self.pcfg)
+        s = f.summary(now)
+        d = decide(s, self.pcfg)
+        if d.skill == 'keep_observing' and ask_vlm_early(s, self.pcfg):
+            self._vlm_ask(f, 'lying_candidate_early', o)      # 못 물었으면(영상 끊김) 다음 tick 에 다시
         if (d.skill, d.reason) != self._last_decision:
             self._last_decision = (d.skill, d.reason)
             self.get_logger().info(f'[정책] {d.skill} ({d.reason}) {self._summary_line(f.summary(now))}')

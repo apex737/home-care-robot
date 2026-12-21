@@ -44,6 +44,7 @@ tb3_robot:
     dock_hold_sector_deg: 80.0             # 정차 중 벽 각도 라이다 섹터. 30° 는 0.16m 에서 벽 위 점이 ±4cm 라 잡음 ±0.1rad (12/15 시뮬 진동)
     dock_side_deg: [45.0, 100.0]           # (폴백용) 홈 형태일 때 좌우 거리 라이다 범위
     dock_center_zone: 0.40
+    dock_handoff_dist: 0.0                 # NAV2 이동 중 독 앞 이만큼 안에 들면 바로 독 정렬로 (m, 0 = 도착까지 기다림). 실물은 real_overrides
     dock_retry_sec: 15.0                   # 진입 실패 뒤 재시도 간격 (s)
     # ---- 복약 배달 (tb3_core/medication.py MedicationConfig, 할머니 자리는 rooms 파일 med_spot)
     med_approach_dist: 0.7                 # 할머니 자리에서 정차할 거리 (m)
@@ -149,6 +150,7 @@ tb3_robot:
     vlm_url: http://127.0.0.1:8090         # llama-server (tools/vlm/serve.sh)
     vlm_timeout_sec: 3.0                   # 넘으면 버리고 규칙 결과
     vlm_max_calls_per_spot: 2              # 후보 한 자리당 최대 호출 수 (같은 시점 중복 호출 없음)
+    vlm_fast_suspect: true                 # YOLO 누움 후보 + 같은 시점 VLM '바닥에 누운 사람' → 다시 보기 없이 suspected 신고
     vlm_candidate_stop: true               # 켜졌을 때 후보(0.30~0.55)+바닥 sitting/unknown 에서도 멈춰 묻기. VLM 이 아니라면 바로 순찰 (비교 실험 10절)
     vlm_images: full                       # full(전체 한 장) / both / crop. both·crop 은 자른 가장자리를 frame_edge 가림으로 답함 (12/19)
     vlm_camera_topic: ''                   # 빈 값 = stream_topic (실물은 real_overrides.yaml 의 압축 토픽)

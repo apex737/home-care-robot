@@ -48,6 +48,7 @@ VLM 보조 판단 (TEAM_SHARED/vlm_ambiguity_plan.md, 기본 꺼짐)
     lost_change_viewpoint 에서 occluded_by != none → '가려짐'으로 기록하고 다시 보기 1번 더 허용
     마지막 판단이 dismiss 로 끝나려는데 person=yes·surface=floor 를 본 적 있음 → suspected 로 올림
     다시 보기 후보 순서는 look_from 으로만 바꾼다 (geometry.look_from_rank, 실제 지점·안전은 costmap)
+  YOLO 누움 후보와 VLM 이 같은 시점에서 일치 (cfg.vlm_fast_suspect, 12/21): 다시 보기 없이 바로 suspected 신고
   후보만 보이는 자세 미확정 (cfg.vlm_candidate_stop, VLM 이 켜졌을 때만. 12/19 비교 실험 10절 제안 a)
     순찰 중 후보(0.30~0.55)가 바닥에서 sitting/unknown → stop_and_observe(unclear_candidate_on_floor) + VLM 질문
     (규칙만이면 여기서 안 멈춘다: 확정 0.55 가 필요. 머리·발이 카메라 쪽 누움이 이렇게 보여 지나쳤다)
@@ -88,6 +89,7 @@ class PolicyConfig:
     suspect_lying_sec: float = 10.0    # 마지막 판단: 바닥 누움 확정 시점 합계 → suspected (12/13 열린 질문: 값)
     cand_views_min: int = 2            # 마지막 판단: 약한 후보만 있을 때 필요한 시점 수
     cand_view_min_sec: float = 1.0     #   … 한 시점에서 후보로 잡힌 최소 시간 (한 프레임 튐 무시)
+    vlm_fast_suspect: bool = False     # YOLO 누움 후보 + 같은 시점 VLM '바닥에 누운 사람' → 다시 보기 없이 suspected (VLM 켜졌을 때만 True)
     vlm_candidate_stop: bool = False   # 후보(0.30~0.55) + 바닥 sitting/unknown 에서도 멈춰 VLM 에 묻기 (VLM 켜졌을 때만 True)
 
 
@@ -315,6 +317,28 @@ def vlm_says_fallen(v):
             v.get('surface') in ('floor', 'unclear'))
 
 
+def lying_candidate_on_floor(s, cfg):
+    """멈춰 보는 중 YOLO 가 누움 후보에 머물고(확정 아님), 위치로 구한 곳이 바닥이고, 박스가 화면 아래에 안 잘렸나."""
+    return bool(s['candidate'] and not s['lying_confirmed'] and s['cand_lying_ratio'] >= cfg.cand_lying_ratio and
+                s['surface'] == 'floor' and not s['zone'] and not s.get('box_cut'))
+
+
+def ask_vlm_early(s, cfg):
+    """자리를 옮기기 직전 한순간이 아니라, 멈춰 자리 잡으면 바로 VLM 에 물을지. 노드가 물을 때까지 매 tick 부른다
+    (12/21 시뮬: 직전 한순간에만 물으면 그때 영상이 끊긴 경우 질문 없이 자리를 옮겼음)."""
+    return bool(cfg.vlm_fast_suspect and s['settled'] and lying_candidate_on_floor(s, cfg))
+
+
+def vlm_yolo_agree(s, cfg):
+    """YOLO 는 누움 후보(0.30~0.55)에 머물고, 같은 시점 VLM 도 '바닥에 누운 사람'이라 함 → 서로 다른 두 모델이 일치.
+    자리를 옮겨 더 보지 않고 suspected 로 알린다 (12/21 실물: 16cm 마네킹이 0.51 에 머물러 30초 + 이동 시간을 썼음).
+    침대는 VLM 이 바닥이라고 답하므로(12/21 실측) 위치로 구한 surface·zone 이 바닥일 때만."""
+    v = s.get('vlm')
+    return bool(cfg.vlm_fast_suspect and v and v.get('view') == s['repositions'] and v.get('person') == 'yes' and
+                v.get('posture') == 'lying' and v.get('surface') == 'floor' and
+                lying_candidate_on_floor(s, cfg))
+
+
 def withdraw_candidate_stop(s):
     """VLM 때문에 멈춘 후보 자리(CAND_TRIGGER)를 거둘지. 처음 시점에서 VLM 이 넘어짐이 아니라고 했거나
     답을 못 받았고, YOLO 도 확정 검출·누움을 못 봤을 때만. 그 밖에는 규칙이 정한다."""
@@ -401,6 +425,8 @@ def decide(s, cfg=None):
         # 누움을 본 자리에서 일어선 것은 '자세 회복'(recover_sec)으로 따로 판단
         return Decision('dismiss', 'standing')
     if s['not_lying_sec'] >= cfg.not_lying_sec:
+        if vlm_yolo_agree(s, cfg):
+            return Decision('report_emergency', 'vlm_yolo_lying_on_floor', severity='suspected')
         if s['repositions'] < cfg.max_repositions:
             return Decision('reposition', 'posture_unclear_change_viewpoint')
         return final_call(s, cfg, 'not_lying_after_repositions')

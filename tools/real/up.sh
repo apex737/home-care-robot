@@ -10,6 +10,8 @@
 # 환경 변수 (기본값)
 #   MAP=~/maps/current.yaml (map.sh save 가 만듦. 없으면 시뮬 home-01.yaml)
 #   CAM_TOPIC=/camera/image_raw/compressed
+#   VLM=0 (1 이면 애매할 때 VLM 에 묻기: 서버를 띄우고 tools/vlm/vlm_on.yaml 을 더함. down 은 VLM 서버도 끔)
+#   VISION_IMGSZ=960 (YOLO 입력 크기, 12/21 실물 비교로 정함)  VISION_MODEL= (빈 값 = vision.yaml 의 yolo26m-pose)
 #   RVIZ=true  SKIP_PREFLIGHT=0  STRICT=0 (1 이면 점검 FAIL 시 띄우지 않음)
 #   덮어쓰기 순서 (있는 것만): real_overrides.yaml → ~/tb3_demo/real_measure.yaml(sensors.sh 카메라 실측)
 #                              → ~/tb3_demo/real_map.yaml(map.sh: rooms_file) → DEMO_YAML=~/tb3_demo/robot_demo.yaml
@@ -40,12 +42,15 @@ case "$1" in
     for i in $(seq 1 30); do [ "$(grep -c 'Managed nodes are active' $L/nav.log 2>/dev/null)" -ge 2 ] && break; sleep 2; done
     grep -q 'Managed nodes are active' $L/nav.log || echo "경고: NAV2 가 60초 안에 active 가 안 됨 → up.sh log nav"
     HFOV=$(cat $HERE/real_overrides.yaml $HOME/tb3_demo/real_measure.yaml 2>/dev/null | sed -n 's/^ *camera_hfov: *\([0-9.]*\).*/\1/p' | tail -1)
-    $B start vision ros2 launch tb3_vision vision.launch.py use_sim_time:=false image_topic:=$CAM_TOPIC compressed:=true ${HFOV:+camera_hfov:=$HFOV}
+    $B start vision ros2 launch tb3_vision vision.launch.py use_sim_time:=false image_topic:=$CAM_TOPIC compressed:=true imgsz:=${VISION_IMGSZ:-960} ${VISION_MODEL:+model:=$VISION_MODEL} ${HFOV:+camera_hfov:=$HFOV}
     [ -x $HOME/tb3_tools/mediamtx ] && $B start mtx $HOME/tb3_tools/mediamtx $HOME/tb3_tools/mediamtx.yml
     EXTRA=$HERE/real_overrides.yaml
     for f in $HOME/tb3_demo/real_measure.yaml $HOME/tb3_demo/real_map.yaml; do [ -f $f ] && EXTRA=$EXTRA,$f; done
     [ -f $HOME/tb3_demo/real_map.yaml ] || echo "참고: 실물 지도 설정 없음 → 시뮬 home-01 방 구역 사용 (bash tools/real/map.sh save)"
     [ -f "$DEMO_YAML" ] && EXTRA=$EXTRA,$DEMO_YAML || echo "참고: $DEMO_YAML 없음 → robot.yaml 의 server_url(Mock 127.0.0.1) 사용"
+    if [ "${VLM:-0}" = 1 ]; then
+      bash $REPO/tools/vlm/serve.sh start && EXTRA=$EXTRA,$REPO/tools/vlm/vlm_on.yaml && touch $L/vlm.on || echo "경고: VLM 서버 실패 → 규칙만으로 진행"
+    fi
     $B start robot ros2 launch tb3_core robot.launch.py use_sim_time:=false extra_params:=$EXTRA
     [ "${RVIZ:-true}" = true ] && rviz_up
     echo "준비 완료. RViz 에서 '2D Pose Estimate' 로 초기 위치가 맞는지 확인하세요. 로그: bash $0 log"
@@ -57,6 +62,8 @@ case "$1" in
             printf "%-7s %-4s %s\n" $n $s "$(tail -n 1 $L/$n.log 2>/dev/null | cut -c1-110)"
           done ;;
   log)    tail -n 40 -f $L/${2:-robot}.log ;;
-  down)   for n in $NAMES; do [ -f $L/$n.pid ] && $B stop $n >/dev/null 2>&1; done; echo "노트북 쪽 정지 (Pi 는 그대로)" ;;
-  *)      sed -n '2,17p' "$0" ;;
+  down)   for n in $NAMES; do [ -f $L/$n.pid ] && $B stop $n >/dev/null 2>&1; done
+          [ -f $L/vlm.on ] && { bash $REPO/tools/vlm/serve.sh stop; rm -f $L/vlm.on; }
+          echo "노트북 쪽 정지 (Pi 는 그대로)" ;;
+  *)      sed -n '2,19p' "$0" ;;
 esac

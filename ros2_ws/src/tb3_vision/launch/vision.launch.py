@@ -13,7 +13,7 @@ from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-OVERRIDABLE = ['image_topic', 'compressed', 'model', 'rotate', 'record_path', 'max_fps', 'sim_dark_gain', 'camera_hfov']
+OVERRIDABLE = ['image_topic', 'compressed', 'model', 'imgsz', 'rotate', 'record_path', 'max_fps', 'sim_dark_gain', 'camera_hfov']
 
 
 def _node(context):
@@ -22,7 +22,8 @@ def _node(context):
     for k in OVERRIDABLE:
         v = LaunchConfiguration(k).perform(context)
         if v != '':
-            over[k] = {'true': True, 'false': False}.get(v, float(v) if k in ('max_fps', 'sim_dark_gain', 'camera_hfov') else v)
+            num = {'imgsz': int, 'max_fps': float, 'sim_dark_gain': float, 'camera_hfov': float}.get(k, str)
+            over[k] = {'true': True, 'false': False}.get(v) if v in ('true', 'false') else num(v)
     return [Node(package='tb3_vision', executable='vision_node', name='tb3_vision', output='screen',
                  parameters=[cfg, over])]
 

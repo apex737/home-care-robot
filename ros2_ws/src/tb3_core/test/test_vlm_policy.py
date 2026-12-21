@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 
 from tb3_core.geometry import look_from_rank, side_views
-from tb3_core.policy import Finding, PolicyConfig, decide
+from tb3_core.policy import Finding, PolicyConfig, ask_vlm_early, decide
 from tb3_core.vlm_client import VlmClient, crop_box, parse_answer
 
 FLOOR = ('floor', None, (1.0, 0.0))
@@ -360,3 +360,81 @@ def test_candidate_stop_rules_win_when_yolo_sees_more():
     f.vlm_failed = True
     d, _ = run(f, [(15, SITTING, FLOOR)], cfg=cfg)
     assert d.skill == 'reposition'
+
+
+# ---------------------------------------------------------------- YOLO 누움 후보 + VLM 일치 → 다시 보기 없이 suspected (12/21)
+CAND_LYING = {**obs(detected=False, posture='unknown', lying=False, conf=0.45, candidate=True), 'cand_lying_ratio': 1.0,
+              'frame_posture': 'lying'}
+
+
+def fast(cfg, vlm_at, o=CAND_LYING, ground=FLOOR, views=3):
+    """실제 순서대로: 순찰 중 후보 위치를 잡고 → 멈춰 관찰 → 다시 보기. (결정, 관찰 시작부터 걸린 초)"""
+    f, t = Finding(cfg), 0.0
+    f.update(o, t, ground)
+    d = None
+    for view in range(views):
+        f.start_observing(t)
+        if view in vlm_at:
+            f.add_vlm(vlm_at[view], view=view)
+        t0 = t
+        d, t = run(f, [(15, o, ground)], t0=t, cfg=cfg)
+        if d.skill != 'reposition':
+            break
+        f.repositions += 1
+    return d, t - t0, f.repositions
+
+
+def test_fast_suspect_when_yolo_candidate_and_vlm_agree():
+    cfg = PolicyConfig(vlm_fast_suspect=True)
+    d, sec, moves = fast(cfg, {0: ans()})
+    assert (d.skill, d.reason, d.severity) == ('report_emergency', 'vlm_yolo_lying_on_floor', 'suspected')
+    assert moves == 0 and sec < 10
+
+
+def test_fast_suspect_needs_both_models_floor_and_flag():
+    on = PolicyConfig(vlm_fast_suspect=True)
+
+    def first(cfg, v, o=CAND_LYING):
+        return fast(cfg, {} if v is None else {0: v}, o=o, views=1)[0]
+    assert first(PolicyConfig(), ans()).skill == 'reposition'                 # 꺼져 있으면 예전과 같음
+    assert first(on, None).skill == 'reposition'                              # VLM 답 없음 → 규칙대로 다시 보기
+    for v in (ans(person='no'), ans(posture='sitting'), ans(posture='unclear'), ans(surface='bed'),
+              ans(surface='unclear')):
+        assert first(on, v).skill == 'reposition', v
+    assert first(on, ans(), SITTING).skill == 'reposition'                    # YOLO 가 누움을 못 봄
+
+
+def test_fast_suspect_never_on_bed_even_if_vlm_says_floor():
+    # 12/21 실측: VLM 은 침대 위 사람도 surface=floor 라고 답함 → 위치로 구한 구역이 이긴다
+    d, _, _ = fast(PolicyConfig(vlm_fast_suspect=True), {0: ans(), 1: ans(), 2: ans()},
+                   ground=('furniture', 'bed', (1.0, 0.0)))
+    assert d.skill == 'dismiss'
+
+
+def test_fast_suspect_ignores_answer_from_another_view():
+    cfg = PolicyConfig(vlm_fast_suspect=True)
+    f = Finding(cfg)
+    f.update(CAND_LYING, 0.0, FLOOR)
+    f.start_observing(0.0)
+    f.add_vlm(ans(), view=0)
+    f.repositions = 1
+    d, _ = run(f, [(15, CAND_LYING, FLOOR)], cfg=cfg)
+    assert d.skill == 'reposition'
+
+
+def test_ask_early_once_settled_not_only_before_moving():
+    on = PolicyConfig(vlm_fast_suspect=True)
+    def asks(cfg, o=CAND_LYING, ground=FLOOR):
+        f = Finding(cfg)
+        f.update(o, 0.0, ground)
+        f.start_observing(0.0)
+        out = []
+        for i in range(1, 31):                                # 3초 (자리 잡기 2.5초 포함, 다시 보기는 6.5초)
+            f.update(o, i * 0.1, ground)
+            out.append(ask_vlm_early(f.summary(i * 0.1), cfg))
+        return out
+    a = asks(on)
+    assert not any(a[:24]) and all(a[25:])                    # 흔들리는 동안엔 안 묻고, 자리 잡으면 계속 물을 수 있음
+    assert not any(asks(PolicyConfig()))                      # 꺼져 있으면 안 물음
+    assert not any(asks(on, SITTING)) and not any(asks(on, obs()))            # 누움 후보가 아님 / 이미 확정
+    assert not any(asks(on, ground=('furniture', 'bed', (1.0, 0.0))))         # 침대 위
