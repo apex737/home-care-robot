@@ -43,6 +43,8 @@ figure_3d/*.3mf
 figure_3d/*.png
 
 # ---- 로컬 실행 산출물 ----
+# 중간 파일은 모두 logs/ 에 (사진에 사람 얼굴이 있을 수 있어 올리지 않음)
+/logs/
 *.sqlite
 *.sqlite3
 outbox.db

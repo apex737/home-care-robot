@@ -22,11 +22,12 @@ def generate_launch_description():
     use_sim_time = LaunchConfiguration('use_sim_time')
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='true'),
+        DeclareLaunchArgument('scan_topic', default_value='/scan'),   # 실물은 /scan_fixed (tools/real/scan_fix.py)
         Node(
             package='slam_toolbox',
             executable='async_slam_toolbox_node',
             name='slam_toolbox',
             output='screen',
-            parameters=[params, {'use_sim_time': use_sim_time}],
+            parameters=[params, {'use_sim_time': use_sim_time, 'scan_topic': LaunchConfiguration('scan_topic')}],
         ),
     ])

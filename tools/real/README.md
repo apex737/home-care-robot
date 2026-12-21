@@ -26,13 +26,22 @@
 ```bash
 # 12/21 처음 한 번
 bash tools/real/sensors.sh                   # 장치 연동 + 카메라 실측값
-bash tools/real/map.sh start                 # 다른 터미널: bash tools/real/map.sh teleop
-bash tools/real/map.sh save real-home        # 그 뒤 map.sh points 로 ~/maps/real-home_rooms.yaml 고치기
+bash tools/real/map.sh start                 # SLAM + RViz + 운전 창(Enter 로 시작) + HOME 마커 위치 기록. 마커 앞 30cm 에서 출발
+bash tools/real/map.sh mark med              # 로봇을 그 자리에 세우고 기록 (living | bedroom | med)
+bash tools/real/map.sh save real-home        # 마커 앞에 돌아와 5초 멈춘 뒤. dock.front 는 자동, 방 경계·침대는 ~/maps/real-home_rooms.yaml 에서
 # 매번
 bash tools/real/preflight.sh                 # PI_HOST=ubuntu@<Pi IP> 를 주면 Pi 시계·도메인도 ssh 로 확인
 bash tools/real/up.sh up                     # ~/maps/current.yaml, real_measure.yaml, real_map.yaml 자동 사용
 bash tools/real/bag.sh record rehearsal1     # 다른 터미널, 리허설 기록
 ```
+
+## 12/21 실물에서 확인한 것
+
+- **카메라는 Pi 에서 `start_camera.sh` 로 켠다.** 기본 30fps 로 켜면 Wi-Fi 가 막혀 `/scan` 까지 끊긴다.
+- **라이다 점 개수**가 398~400 개로 바뀌어 slam_toolbox 가 약 76% 를 버린다 → `scan_fix.py` 가 400 개로 고정한 `/scan_fixed` 를 SLAM 에 준다.
+- **카펫 후진은 미끄러진다**: 60cm 후진에 옆으로 약 5cm 밀렸는데 오도메트리는 0.1cm 로 기록. 지도는 전진 위주로.
+- **카메라 보정**: `calib_collect.py`(Pi 에서 실행, 로봇이 움직임) → `calib_solve.py`(노트북). 결과는 `real_overrides.yaml` 의 camera_* 값. 카메라가 라이다 기준 오른쪽으로 3.6° 틀어져 있다.
+- 중간 파일은 모두 `logs/` 에 (git 제외).
 
 ## 자주 나는 문제와 점검 항목
 
