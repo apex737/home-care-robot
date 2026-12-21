@@ -20,7 +20,7 @@ sys.path[:0] = [HERE, os.path.join(HERE, '../../ros2_ws/src/tb3_core')]
 import calib_solve as C  # noqa: E402
 
 OUT = os.path.join(os.path.expanduser(os.environ.get('TB3_REAL_OUT', '~/tb3_real_out')), 'marker.json')
-SIZES = (0.08, 0.19)        # 쓰는 인쇄 크기 (m)
+SIZES = (0.08, 0.10, 0.19)        # 쓰는 인쇄 크기 (m)
 DOCK_DIST = 0.545           # 마커 벽에서 HOME 대기 지점까지 (home-01_rooms.yaml 과 같은 값)
 
 
@@ -156,7 +156,7 @@ def mark(name):
         if buf.can_transform('map', 'base_footprint', Time()):
             p = tf_xyyaw(buf.lookup_transform('map', 'base_footprint', Time()))
             store(**{name: [round(float(p[0]), 2), round(float(p[1]), 2)]})
-            print(f'{name} 자리 기록: [{p[0]:.2f}, {p[1]:.2f}]  (map.sh save 때 방 구역 파일에 들어감)')
+            print(f'{"사람(마네킹)이 설" if name == "med" else name} 자리 기록: [{p[0]:.2f}, {p[1]:.2f}]  (map.sh save 때 방 구역 파일에 들어감)')
             return
     raise SystemExit('로봇의 지도 위치를 모름 (SLAM 이 켜져 있나요?)')
 

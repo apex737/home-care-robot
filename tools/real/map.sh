@@ -3,7 +3,7 @@
 #
 #   bash tools/real/map.sh start            # SLAM(slam_toolbox, use_sim_time false) + RViz + 키보드 운전 창 (TELEOP=false 면 창 없이)
 #   bash tools/real/map.sh teleop           # 이 터미널에서 키보드 운전 (w/x 전후, a/d 회전, s 정지). 천천히 한 바퀴
-#   bash tools/real/map.sh mark living|bedroom|med   # 로봇이 서 있는 자리를 방 도착점·약 받는 자리로 기록
+#   bash tools/real/map.sh mark living|bedroom|med   # 로봇이 서 있는 자리를 방 도착점·복약 배달 자리로 기록. med = 사람(마네킹)이 서 있을 자리 (로봇은 0.7m 앞에 섬). 약은 HOME 에서 실음
 #   bash tools/real/map.sh marker           # HOME 마커를 어디로 잡고 있는지 보기
 #   bash tools/real/map.sh save <이름>       # ~/maps/<이름>.yaml/.pgm 저장 + 방 구역 파일 틀 + up.sh 기본 지도로 지정
 #   bash tools/real/map.sh points           # RViz 'Publish Point' 로 찍은 좌표를 [x, y] 로 출력 (방 모서리·HOME 앞·복약 자리)

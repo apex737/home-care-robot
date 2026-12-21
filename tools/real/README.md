@@ -27,7 +27,7 @@
 # 12/21 처음 한 번
 bash tools/real/sensors.sh                   # 장치 연동 + 카메라 실측값
 bash tools/real/map.sh start                 # SLAM + RViz + 운전 창(Enter 로 시작) + HOME 마커 위치 기록. 마커 앞 30cm 에서 출발
-bash tools/real/map.sh mark med              # 로봇을 그 자리에 세우고 기록 (living | bedroom | med)
+bash tools/real/map.sh mark med              # 약을 받을 사람(마네킹)이 설 자리에 로봇을 세우고 기록. 로봇은 배달 때 0.7m 앞에 섬 (living | bedroom 도 가능)
 bash tools/real/map.sh save real-home        # 마커 앞에 돌아와 5초 멈춘 뒤. dock.front 는 자동, 방 경계·침대는 ~/maps/real-home_rooms.yaml 에서
 # 매번
 bash tools/real/preflight.sh                 # PI_HOST=ubuntu@<Pi IP> 를 주면 Pi 시계·도메인도 ssh 로 확인
@@ -41,6 +41,13 @@ bash tools/real/bag.sh record rehearsal1     # 다른 터미널, 리허설 기�
 - **라이다 점 개수**가 398~400 개로 바뀌어 slam_toolbox 가 약 76% 를 버린다 → `scan_fix.py` 가 400 개로 고정한 `/scan_fixed` 를 SLAM 에 준다.
 - **카펫 후진은 미끄러진다**: 60cm 후진에 옆으로 약 5cm 밀렸는데 오도메트리는 0.1cm 로 기록. 지도는 전진 위주로.
 - **카메라 보정**: `calib_collect.py`(Pi 에서 실행, 로봇이 움직임) → `calib_solve.py`(노트북). 결과는 `real_overrides.yaml` 의 camera_* 값. 카메라가 라이다 기준 오른쪽으로 3.6° 틀어져 있다.
+- **카메라 영상을 받는 프로그램마다 한 벌씩 더 전송된다.** SLAM 마커 기록 + RViz + 비전을 같이 켜면 Wi-Fi 가 막혀 지연 3~6초. 주행 중에는 비전 하나만, NAV2 는 한 프로세스로(`use_composition`).
+- **`/cmd_vel` 이 끊겨도 로봇은 마지막 속도로 계속 간다** → `nav_guard.py` 를 Pi 에서 돌려 끊김·지연·장애물에서 멈춘다.
+- **도킹**: `dock_test.sh`(점검만), `--go`(진입), `--undock --go`(후진). 벽면 밀착은 라이다 약 0.163m, 이때 카메라는 가려진다. 도킹 4번, 후진 4번 모두 한 번에 성공.
+- **자율주행**: `nav_guarded.launch.py` + `nav_once.py locate|go`. HOME → 침실 27초, 침실 → HOME 앞 45초(도착 뒤 방향 맞추기에 약 15초 허비, 고칠 것).
+- **침대가 약 10cm 라 라이다(약 13cm)에 안 보인다.** 지도에 없고, 침대 위 사람은 바닥 투영이 지도 밖으로 튄다 → `rooms.bed_in_sight()` 가 침대 위 누움을 수면으로 처리. 침대를 옮기면 구역도 다시 잰다.
+- **인식**(`recog_test.py`, 16cm 마네킹, YOLO 26m 640): 침대 위 0.6m 0.38, 바닥 0.72m 0.51, 1.0m 0.40 (확신도 중앙값, 확정 기준 0.55). 자세는 누움으로 맞음. VLM 은 모두 "사람, 누움"이나 침대도 바닥이라고 답함.
+- 로봇 주소는 저장소에 넣지 않고 `~/tb3_demo/pi_host` 에 `계정@주소` 로 둔다.
 - 중간 파일은 모두 `logs/` 에 (git 제외).
 
 ## 자주 나는 문제와 점검 항목
