@@ -74,6 +74,13 @@ for i in range(4):
     for name in ('bolt'+str(i),'plate','funnel'):
         check('fittingsTop'+str(i),name)
 check('plate','funnel')
+# Verify the exported STL seats on the floor and the straight guide limits
+# lateral motion to 0.30 mm in each direction (without rotation).
+assert np.isclose(plate.bounding_box()[5]-funnel.bounding_box()[2],5.0)
+assert (plate ^ at(funnel,0,0,-.01)).volume() > 5
+for dx,dy in ((1,0),(-1,0),(0,1),(0,-1)):
+    assert abs((plate ^ at(funnel,.29*dx,.29*dy)).volume()) < 1e-4
+    assert (plate ^ at(funnel,.31*dx,.31*dy)).volume() > 0.1
 check('sensor','plate')
 check('sensor','base')
 print('Interface checks passed',locations,flush=True)

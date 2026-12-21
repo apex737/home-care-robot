@@ -132,6 +132,7 @@ class RobotNode(Node):
         p('dock_center_zone', 0.40)
         for f in fields(MedicationConfig):  # med_<이름>: 복약 배달 판단값 (tb3_core/medication.py MedicationConfig 기본값)
             p(_med_param(f.name), getattr(MedicationConfig, f.name))
+        p('debug_heartbeat_topic', '/tb3/debug/heartbeat')   # 보낸 heartbeat 를 그대로 ROS 토픽에도 (rosbag·RViz 디버깅용, '' 면 끔)
         p('speech_topic', '/tb3/speech')   # 음성 클립 키 발행 토픽 (Pi 의 tb3_pi speech_node 가 재생)
         p('dispatch_notice_sources', ['simulation', 'activity_alarm'])   # 이 source 로 응급 출동할 때 출동 음성 고지 발행
         p('dispatch_notice_clip', 'dispatch_notice')                     # 출동 음성 고지 클립 키 (interface H절)
@@ -338,6 +339,8 @@ class RobotNode(Node):
         self.light_pub = self.create_publisher(Bool, g('light_topic'), latched)
         self.rec_led_pub = self.create_publisher(Bool, g('rec_led_topic'), latched)
         self.speech_pub = self.create_publisher(String, g('speech_topic'), 10)
+        dbg = g('debug_heartbeat_topic')
+        self.debug_hb_pub = self.create_publisher(String, dbg, 10) if dbg else None
         self.dispatch_notice_sources = tuple(g('dispatch_notice_sources') or ())
         self.dispatch_notice_clip = str(g('dispatch_notice_clip') or '').strip()
         for pub in (self.light_pub, self.rec_led_pub):
@@ -1755,6 +1758,8 @@ class RobotNode(Node):
             event_id=self.event_id, command_result=self.cmds.result_to_report(), docked=self.docked,
             medication=self.med.to_heartbeat() if self.med is not None else None)
         self.sender.submit(body)
+        if self.debug_hb_pub is not None:   # Sim2Real 디버깅: 서버가 받은 것과 같은 JSON 을 bag 에 남긴다
+            self.debug_hb_pub.publish(String(data=json.dumps(body, ensure_ascii=False)))
         if body['seq'] % 30 == 0:
             s, ps = self.sender.stats, self.patrol.stats
             self.get_logger().info(

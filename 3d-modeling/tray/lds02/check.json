@@ -23,11 +23,21 @@
       "size_mm": [
         164.0,
         164.0,
-        4.0
+        7.8
       ],
       "closed_solids": 1,
-      "volume_cm3": 104.78,
-      "triangles": 1068
+      "volume_cm3": 106.56,
+      "triangles": 1092,
+      "guide_mm": {
+        "inner": 46.6,
+        "outer": 51.4,
+        "wall": 2.4,
+        "rise": 3.8,
+        "recess": 1.2,
+        "insertion": 5.0,
+        "clearance_per_side": 0.3,
+        "lead_in": 0.6
+      }
     },
     "03_funnel_rim_down": {
       "size_mm": [

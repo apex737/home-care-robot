@@ -57,6 +57,7 @@ tb3_robot:
     med_wait_sec: 15.0                     # 음성 안내(delivered) 뒤 약을 꺼내 가길 기다리는 시간 (s)
     med_voice_clip: med_reminder           # 사람 확인 시 발행할 복약 알림 클립 키 (tb3_pi pi_io.yaml)
     speech_topic: /tb3/speech              # 음성 클립 키 발행 토픽 (Pi 의 tb3_pi speech_node 가 재생)
+    debug_heartbeat_topic: /tb3/debug/heartbeat   # 보낸 heartbeat JSON 을 ROS 토픽으로도 (rosbag 기록·RViz 표시용, '' 면 끔)
     dispatch_notice_sources: [simulation, activity_alarm]   # 출동 음성 고지를 낼 응급 source 목록 (경로 B·재시작 복구 제외)
     dispatch_notice_clip: dispatch_notice                   # 출동 음성 고지 클립 키 (interface H절)
 
