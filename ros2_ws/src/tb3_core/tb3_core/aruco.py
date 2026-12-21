@@ -25,6 +25,8 @@ class ArucoConfig:
     cam_x: float = 0.069          # base_footprint 기준 카메라 전방 위치 (m)
     cam_y: float = -0.047         # base_footprint 기준 카메라 좌측 위치 (m, Waffle 은 오른쪽 4.7cm)
     hfov: float = 0.942           # CameraInfo 미수신 시 사용할 수평 화각 (rad, 약 54°)
+    cam_yaw: float = 0.0          # 카메라 좌우 틀어짐 (rad, + 왼쪽)
+    cam_pitch: float = 0.0        # 카메라 기울기 (rad, + 아래)
 
 
 @dataclass(frozen=True)
@@ -142,7 +144,7 @@ class ArucoHomeDetector:
         ok, rvec, tvec = cv2.solvePnP(self._obj_pts, best_pts, K, dist, flags=flag)
         if not ok:
             return None
-        xc, _yc, zc = (float(v) for v in tvec.reshape(3))
+        xc, yc, zc = (float(v) for v in tvec.reshape(3))
         if not math.isfinite(zc) or zc <= 0.03:
             return None
 
@@ -150,10 +152,12 @@ class ArucoHomeDetector:
         nx, nz = float(R[0, 2]), float(R[2, 2])
         if nz > 0.0:  # 평면 모호성으로 법선이 벽 안쪽을 가리키면 반전
             nx, nz = -nx, -nz
-        normal_yaw = math.atan2(nx, -nz)
+        yaw, pitch = self.cfg.cam_yaw, self.cfg.cam_pitch
+        normal_yaw = math.atan2(nx, -nz) + yaw
 
-        bx = self.cfg.cam_x + zc
-        by = self.cfg.cam_y - xc
+        fwd = math.cos(pitch) * zc - math.sin(pitch) * yc      # 카메라 기울기·틀어짐을 빼고 로봇 좌표로
+        bx = self.cfg.cam_x + math.cos(yaw) * fwd + math.sin(yaw) * xc
+        by = self.cfg.cam_y + math.sin(yaw) * fwd - math.cos(yaw) * xc
         bearing = math.atan2(by, bx)
         return ArucoObservation(
             marker_id=self.cfg.marker_id,

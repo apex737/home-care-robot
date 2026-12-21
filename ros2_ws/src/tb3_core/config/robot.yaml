@@ -75,6 +75,8 @@ tb3_robot:
     camera_x: 0.069
     camera_y: -0.047
     camera_hfov: 0.942                     # Pi 카메라 약 54°
+    camera_yaw: 0.0                        # 카메라 좌우 틀어짐 (rad, + 왼쪽). 실물 값은 tools/real/real_overrides.yaml
+    camera_pitch: 0.0                      # 카메라 기울기 (rad, + 아래)
     zone_margin: 0.20                      # 누워도 되는 구역(home-01_rooms.yaml) 여유폭, 투영 오차 흡수
     settle_sec: 2.5                        # 멈춘 뒤 판단 보류 (흔들린 프레임·activity 창 비우기)
     observe_sec: 10.0                      # 바닥 누움 + 키포인트 불변 이만큼 → emergency_started

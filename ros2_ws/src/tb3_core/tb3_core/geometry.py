@@ -1,7 +1,8 @@
 """카메라 영상 좌표 → 지도 좌표 (바닥 투영), 접근점·다시 보기 지점 계산. ROS 와 무관한 순수 파이썬.
 
 깊이 카메라가 없으므로 '사람 박스 아래쪽 가운데 점은 바닥에 닿아 있다'고 가정하고,
-카메라 높이(h)와 화각으로 그 점까지의 거리를 구한다 (카메라는 수평을 본다고 가정, 기울기 0).
+카메라 높이(h)와 화각으로 그 점까지의 거리를 구한다. 아래 그림은 장착 각도 0 일 때이고,
+실물은 좌우 틀어짐(yaw, + 왼쪽)·기울기(pitch, + 아래)를 넣어 보정한다 (tools/real/calib_solve.py 로 잰 값).
 
         카메라 ●───────────── 수평선(영상 가운데 줄 cy)
                │ ＼
@@ -17,21 +18,27 @@ import math
 
 
 class GroundProjector:
-    def __init__(self, cam_height=0.107, cam_x=0.069, cam_y=-0.047, hfov=0.942, min_px=3.0):
+    def __init__(self, cam_height=0.107, cam_x=0.069, cam_y=-0.047, hfov=0.942, min_px=3.0, yaw=0.0, pitch=0.0):
         self.h = cam_height
         self.cx_off = cam_x            # base_footprint 기준 카메라 위치 (m)
         self.cy_off = cam_y
         self.hfov = hfov
+        self.yaw = yaw                 # 카메라 장착 각도 (rad): 좌우 틀어짐 + 왼쪽, 기울기 + 아래
+        self.pitch = pitch
         self.min_px = min_px           # 수평선 아래로 이만큼은 내려와야 바닥 점으로 인정
 
     def project(self, u, v, img_w, img_h, robot_pose):
         """영상 점 (u, v) → 지도 좌표 (x, y). 바닥 점이 아니면 None."""
         f = (img_w / 2.0) / math.tan(self.hfov / 2.0)
+        cp, sp = math.cos(self.pitch), math.sin(self.pitch)
         dv = v - img_h / 2.0
-        if dv < self.min_px:
+        drop = cp * dv + sp * f                        # 기울기를 뺀 '수평선 아래 픽셀' (pitch 0 이면 dv)
+        if drop < self.min_px:
             return None
-        fwd = self.h * f / dv                          # 카메라 앞쪽 거리
-        left = -(u - img_w / 2.0) * fwd / f            # 영상 오른쪽 = 로봇 오른쪽(-y)
+        k = self.h / drop
+        cf, cl = k * (cp * f - sp * dv), -k * (u - img_w / 2.0)   # 카메라 앞쪽, 왼쪽 (영상 오른쪽 = 로봇 오른쪽)
+        cy, sy = math.cos(self.yaw), math.sin(self.yaw)
+        fwd, left = cy * cf - sy * cl, sy * cf + cy * cl
         bx, by = self.cx_off + fwd, self.cy_off + left  # 로봇 좌표계
         rx, ry, ryaw = robot_pose
         c, s = math.cos(ryaw), math.sin(ryaw)

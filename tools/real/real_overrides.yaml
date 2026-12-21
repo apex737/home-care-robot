@@ -11,3 +11,10 @@ tb3_robot:
     stream_msg_type: compressed
     # 배터리: 실물 turtlebot3_node(OpenCR) 가 발행. 시뮬에는 없음
     battery_topic: /battery_state
+    # 카메라 장착 보정 (12/21 실측: tools/real/calib_collect.py 37곳 촬영 → calib_solve.py). 각도는 라이다 기준
+    camera_x: 0.081
+    camera_y: -0.020
+    camera_height: 0.106
+    camera_hfov: 1.115        # 약 63.9° (Pi Camera v2). up.sh 가 비전 노드에도 넘김
+    camera_yaw: -0.0622       # 오른쪽으로 3.6° 틀어짐
+    camera_pitch: -0.0164     # 위로 0.9°

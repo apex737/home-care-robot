@@ -39,7 +39,8 @@ case "$1" in
     $B start nav ros2 launch tb3_nav nav.launch.py use_sim_time:=false map:=$MAP
     for i in $(seq 1 30); do [ "$(grep -c 'Managed nodes are active' $L/nav.log 2>/dev/null)" -ge 2 ] && break; sleep 2; done
     grep -q 'Managed nodes are active' $L/nav.log || echo "경고: NAV2 가 60초 안에 active 가 안 됨 → up.sh log nav"
-    $B start vision ros2 launch tb3_vision vision.launch.py use_sim_time:=false image_topic:=$CAM_TOPIC compressed:=true
+    HFOV=$(cat $HERE/real_overrides.yaml $HOME/tb3_demo/real_measure.yaml 2>/dev/null | sed -n 's/^ *camera_hfov: *\([0-9.]*\).*/\1/p' | tail -1)
+    $B start vision ros2 launch tb3_vision vision.launch.py use_sim_time:=false image_topic:=$CAM_TOPIC compressed:=true ${HFOV:+camera_hfov:=$HFOV}
     [ -x $HOME/tb3_tools/mediamtx ] && $B start mtx $HOME/tb3_tools/mediamtx $HOME/tb3_tools/mediamtx.yml
     EXTRA=$HERE/real_overrides.yaml
     for f in $HOME/tb3_demo/real_measure.yaml $HOME/tb3_demo/real_map.yaml; do [ -f $f ] && EXTRA=$EXTRA,$f; done

@@ -44,11 +44,14 @@ def spin_for(node, sec):
 
 
 def cam_params():
-    """robot.yaml 값 위에 real_measure.yaml(있으면)을 덮은 카메라 장착 값."""
+    """robot.yaml → real_overrides.yaml → real_measure.yaml(있으면) 순서로 덮은 카메라 장착 값."""
     p = yaml.safe_load(open(ROBOT_YAML))['tb3_robot']['ros__parameters']
-    v = {k: p[k] for k in ('camera_height', 'camera_x', 'camera_y', 'camera_hfov', 'dock_aruco_id', 'dock_aruco_size')}
-    if os.path.exists(MEASURE):
-        v.update((yaml.safe_load(open(MEASURE)) or {}).get('tb3_robot', {}).get('ros__parameters', {}))
+    v = {k: p[k] for k in ('camera_height', 'camera_x', 'camera_y', 'camera_hfov', 'dock_aruco_id', 'dock_aruco_size',
+                         'camera_yaw', 'camera_pitch')}
+    for f in (os.path.join(os.path.dirname(__file__), 'real_overrides.yaml'), MEASURE):
+        if os.path.exists(f):
+            q = (yaml.safe_load(open(f)) or {}).get('tb3_robot', {}).get('ros__parameters', {})
+            v.update({k: x for k, x in q.items() if k in v})
     return v
 
 
@@ -138,7 +141,8 @@ def step_camera(node, a):
     v = cam_params()
     det = ArucoHomeDetector(ArucoConfig(marker_id=int(v['dock_aruco_id']), marker_size=float(v['dock_aruco_size']),
                                         cam_x=float(v['camera_x']), cam_y=float(v['camera_y']),
-                                        hfov=float(v['camera_hfov'])))
+                                        hfov=float(v['camera_hfov']), cam_yaw=float(v['camera_yaw']),
+                                        cam_pitch=float(v['camera_pitch'])))
     obs = det.detect(img)
     if obs is None:
         out('WARN', 'aruco', f'HOME 마커(ID {v["dock_aruco_id"]}) 안 보임. 마커 앞 0.5m 에 로봇을 두고 다시: --only camera')

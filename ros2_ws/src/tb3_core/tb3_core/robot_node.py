@@ -154,6 +154,8 @@ class RobotNode(Node):
         p('camera_x', 0.069)
         p('camera_y', -0.047)
         p('camera_hfov', 0.942)            # Pi 카메라 약 54°
+        p('camera_yaw', 0.0)               # 카메라 좌우 틀어짐 (rad, + 왼쪽). 시뮬 0, 실물은 real_overrides.yaml
+        p('camera_pitch', 0.0)             # 카메라 기울기 (rad, + 아래)
         p('zone_margin', 0.20)             # 누워도 되는 구역 여유폭 (투영 오차)
         p('settle_sec', 2.5)
         p('observe_sec', 10.0)
@@ -275,7 +277,7 @@ class RobotNode(Node):
         self.path_b = g('path_b_enabled')
         self.approach_dist = g('approach_dist')
         self.proj = GroundProjector(cam_height=g('camera_height'), cam_x=g('camera_x'), cam_y=g('camera_y'),
-                                    hfov=g('camera_hfov'))
+                                    hfov=g('camera_hfov'), yaw=float(g('camera_yaw')), pitch=float(g('camera_pitch')))
         self.zone_margin = g('zone_margin')
         self.pcfg = PolicyConfig(settle_sec=g('settle_sec'), observe_sec=g('observe_sec'),
                                  observe_timeout_sec=g('observe_timeout_sec'), lost_sec=g('lost_sec'),
@@ -441,6 +443,8 @@ class RobotNode(Node):
             cam_x=float(g('camera_x')),
             cam_y=float(g('camera_y')),
             hfov=float(g('camera_hfov')),
+            cam_yaw=float(g('camera_yaw')),
+            cam_pitch=float(g('camera_pitch')),
         )) if self.dock_aruco_enabled else None
         self._dock_cam_sub = None          # align·entering 동안만 카메라 구독 (정차 후 즉시 해제해 사생활 원칙 유지)
         self._aruco_obs = None             # 마지막 ArucoObservation
