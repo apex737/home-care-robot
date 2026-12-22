@@ -3,7 +3,7 @@
 #   bash tools/real/preflight.sh            # 노트북 환경 + ROS(토픽·TF·시계) + 서버
 #   SEC=10 bash tools/real/preflight.sh     # 토픽 측정 시간 (기본 5초)
 #   PI_HOST=ubuntu@192.168.0.20 bash ...    # 있으면 ssh 로 Pi 의 ROS_DOMAIN_ID·시계도 직접 비교
-#   EXPECT_DOMAIN=15  CAM_TOPIC=/camera/image_raw/compressed  SERVER_URL=http://...
+#   EXPECT_DOMAIN=15  CAM_TOPIC=/camera/camera/color/image_raw/compressed  SERVER_URL=http://...
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
 source /opt/ros/humble/setup.bash; source ~/ros2_ws/install/setup.bash 2>/dev/null
 FAILS=0; WARNS=0
@@ -46,7 +46,7 @@ fi
 
 echo "== ROS (토픽 ${SEC:-5}초 측정)"
 while IFS=$'\t' read -r lvl name msg; do say "$lvl" "$name" "$msg"; done < <(
-  python3 $HERE/preflight_topics.py --sec ${SEC:-5} --cam ${CAM_TOPIC:-/camera/image_raw/compressed} 2>&1 | grep -P '^(OK|WARN|FAIL)\t')
+  python3 $HERE/preflight_topics.py --sec ${SEC:-5} --cam ${CAM_TOPIC:-/camera/camera/color/image_raw/compressed} 2>&1 | grep -P '^(OK|WARN|FAIL)\t')
 
 echo "== 서버"
 DEMO_YAML=${DEMO_YAML:-$HOME/tb3_demo/robot_demo.yaml}

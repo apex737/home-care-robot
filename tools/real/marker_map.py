@@ -96,7 +96,7 @@ def watch():
     from visualization_msgs.msg import Marker
     from sensors_check import cam_params
     cam, box, found = cam_params(), {}, []
-    n.create_subscription(CompressedImage, '/camera/image_raw/compressed', lambda m: box.__setitem__('i', m), qos_profile_sensor_data)
+    n.create_subscription(CompressedImage, '/camera/camera/color/image_raw/compressed', lambda m: box.__setitem__('i', m), qos_profile_sensor_data)
     n.create_subscription(LaserScan, '/scan_fixed', lambda m: box.__setitem__('s', m), qos_profile_sensor_data)
     pub = n.create_publisher(Marker, '/home_marker', 1)
     last_yaw, M, said = None, None, 0.0

@@ -1,7 +1,7 @@
 """부착 센서·장치 연동 확인 (sensors.sh 가 부름). Pi 에서 bringup·카메라·tb3_pi(pi_io.launch.py) 가 떠 있어야 한다.
 
 단계: speaker → led → lidar → camera → measure. 각 단계 OK/FAIL, 마지막에 요약.
-    python3 sensors_check.py [--only camera,measure] [--cam /camera/image_raw/compressed] [--yes]
+    python3 sensors_check.py [--only camera,measure] [--cam /camera/camera/color/image_raw/compressed] [--yes]
 --yes 는 사람에게 묻는 확인(들렸나? 켜졌나?)을 건너뛴다.
 """
 import argparse
@@ -175,7 +175,7 @@ STEPS = {'speaker': step_speaker, 'led': step_led, 'lidar': step_lidar, 'camera'
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--only', default=','.join(STEPS))
-    ap.add_argument('--cam', default='/camera/image_raw/compressed')
+    ap.add_argument('--cam', default='/camera/camera/color/image_raw/compressed')
     ap.add_argument('--yes', action='store_true')
     a = ap.parse_args()
     rclpy.init()

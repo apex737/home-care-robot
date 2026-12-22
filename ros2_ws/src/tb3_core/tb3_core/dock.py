@@ -30,6 +30,12 @@ class DockConfig:
     max_forward: float = 0.6          # 전진 구간 최대 허용 이동 거리 (m, 넘으면 overshoot)
     undock_dist: float = 0.30         # 이탈 후진 목표 거리 (m, 구간 시작점 대비 직선 거리)
     undock_timeout: float = 10.0      # 이탈 제한 시간 (s)
+    # 벽면 밀착 (12/22 리얼센스가 범퍼보다 앞에 나와 정차 거리 0.18 보다 먼저 블록 벽을 밀고 지나감). 0 = 끔
+    slow_dist: float = 0.0            # 정면이 stop_dist + 이 값 안이면 slow_speed 로 감속 (m)
+    slow_speed: float = 0.015         # 감속 구간 속도 (m/s, stall_lin 보다 커야 함)
+    touch_tol: float = 0.0            # 감속 구간에서 바퀴 전진 대비 벽 거리가 이만큼 덜 줄면 닿음 → docked (m)
+    push_tol: float = 0.0             # 감속 구간 밖에서 이만큼 덜 줄면 벽이 밀림 → failed 'wall_moved' (m)
+    limit_margin: float = 0.0         # 구간 시작 정면 - stop_dist + 이 값보다 더 가면 failed 'overshoot' (m)
 
 
 def _at_least(val: float, target: float) -> bool:
@@ -213,11 +219,35 @@ def steer_w(lat: float, heading_err: float, line_gain: float, max_turn: float,
     return clamp(heading_gain * wrap(heading_err - turn), max_w)
 
 
+class MarkerHeading:
+    """마커 면 법선으로 진입 방향(오도메트리 yaw)을 잡는다. 최근 n 장의 중앙값, 지금 값에서 gate 보다 먼 것은 버림.
+    12/22 실물: 블록 벽이 라이다 높이에서 휘어(좌우 절반 1.6°/5.9°) 라이다 벽 각도로는 3.4° 돌아간 채 들어감.
+    같은 자리 리얼센스 마커 면 각도는 표준편차 0.14°(0.29m)."""
+
+    def __init__(self, n: int = 5, gate: float = 0.2) -> None:
+        self.n, self.gate = n, gate
+        self.yaw: float | None = None
+        self._buf: list[float] = []
+
+    def reset(self, yaw: float | None = None) -> None:
+        self.yaw, self._buf = yaw, []
+
+    def update(self, odom_yaw: float, normal_err: float) -> float | None:
+        """normal_err: 마커 면 수직 방향 - 지금 몸통 방향 (rad). 반환: 진입 방향 (odom yaw)."""
+        y = wrap(odom_yaw + normal_err)
+        if self.yaw is not None and abs(wrap(y - self.yaw)) > self.gate:
+            return self.yaw
+        self._buf = (self._buf + [y])[-self.n:]
+        d = sorted(wrap(v - y) for v in self._buf)       # 절대 방향으로 두고, 중앙값만 지금 값 기준 차이로 (±π 넘김 안전)
+        self.yaw = wrap(y + d[len(d) // 2])
+        return self.yaw
+
+
 class DockController:
     """독 진입(dock)·이탈(undock) 저속 직선 주행 상태기계.
 
     state: 'idle' | 'approach' | 'retreat' | 'retry' | 'docked' | 'undocking' | 'undocked' | 'failed'
-    reason: failed 사유 — 'stuck' | 'timeout' | 'overshoot' | 'retreat_timeout' | 'blocked' (정상 시 None)
+    reason: failed 사유 — 'stuck' | 'timeout' | 'overshoot' | 'retreat_timeout' | 'blocked' | 'wall_moved' (정상 시 None)
     """
 
     def __init__(self, cfg: DockConfig | None = None) -> None:
@@ -232,6 +262,10 @@ class DockController:
         self._stall_since: float | None = None
         self._last_front: float | None = None
         self._stop_hits: int = 0
+        self._f0: float | None = None          # 구간 시작 정면 거리 (밀림·전진 상한)
+        self._mis0: float | None = None        # 감속 구간에 들어갈 때의 어긋남
+        self._touch_hits: int = 0
+        self.touched: bool = False             # 닿음으로 끝났나 (로그용)
 
     @property
     def done(self) -> bool:
@@ -243,6 +277,7 @@ class DockController:
         self.state = 'approach'
         self.reason = None
         self.retries = 0
+        self._reset_touch()
         self._dock_start_t = now
         self._dock_start_xy = None
         self._seg_start_t = now
@@ -298,6 +333,21 @@ class DockController:
         if self.state in ('approach', 'retry'):
             if front is not None:
                 self._last_front = front
+                if self._f0 is None:
+                    self._f0 = front
+            mis = None if front is None or self._f0 is None else dist - (self._f0 - front)   # 벽이 밀린 만큼
+            slow = c.slow_dist > 0 and front is not None and front <= c.stop_dist + c.slow_dist
+            if c.limit_margin > 0 and self._f0 is not None and dist > self._f0 - c.stop_dist + c.limit_margin:
+                return self._fail('overshoot')
+            if slow and c.touch_tol > 0 and mis is not None:
+                if self._mis0 is None:
+                    self._mis0 = mis
+                self._touch_hits = self._touch_hits + 1 if mis - self._mis0 > c.touch_tol else 0
+                if self._touch_hits >= c.stop_confirm:
+                    self.touched = True
+                    return self._finish_dock(xy)
+            elif c.push_tol > 0 and mis is not None and dist > 0.05 and mis > c.push_tol:
+                return self._fail('wall_moved')
             if front is not None and front < c.stop_dist:
                 self._stop_hits += 1
                 if self._stop_hits >= c.stop_confirm:
@@ -316,7 +366,7 @@ class DockController:
                     self._enter_segment('retreat', now, xy)
                     return (-c.retreat_speed, 0.0)
                 return self._fail('stuck')
-            return (c.approach_speed, 0.0)
+            return (c.slow_speed if slow else c.approach_speed, 0.0)
 
         if self.state == 'retreat':
             if self._dock_start_t is not None and _at_least(now - self._dock_start_t, c.dock_timeout):
@@ -351,8 +401,14 @@ class DockController:
         self._stall_since = None
         return False
 
+    def _reset_touch(self) -> None:
+        self._f0 = self._mis0 = None
+        self._touch_hits = 0
+        self.touched = False
+
     def _enter_segment(self, state: str, now: float, xy: tuple[float, float]) -> None:
         """새 주행 구간(retreat/retry)으로 전환하고 구간 기준점과 카운터를 초기화한다."""
+        self._reset_touch()
         self.state = state
         self._seg_start_t = now
         self._seg_start_xy = xy

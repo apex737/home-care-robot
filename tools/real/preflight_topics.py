@@ -1,6 +1,6 @@
 """preflight.sh 의 ROS 부분: 토픽 주기, 발행자 수, TF, Pi↔노트북 시계 차이를 한 번에 잰다.
 
-    python3 preflight_topics.py [--sec 5] [--cam /camera/image_raw/compressed]
+    python3 preflight_topics.py [--sec 5] [--cam /camera/camera/color/image_raw/compressed]
 출력 한 줄 = 'OK|WARN|FAIL<TAB>항목<TAB>설명'. 종료 코드 = FAIL 개수.
 """
 import argparse
@@ -37,7 +37,7 @@ def out(level, name, msg):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--sec', type=float, default=5.0)
-    ap.add_argument('--cam', default='/camera/image_raw/compressed')
+    ap.add_argument('--cam', default='/camera/camera/color/image_raw/compressed')
     a = ap.parse_args()
     rclpy.init()
     node = rclpy.create_node('tb3_preflight')

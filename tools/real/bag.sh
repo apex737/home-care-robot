@@ -13,7 +13,7 @@
 HERE=$(cd "$(dirname "$0")" && pwd)
 source /opt/ros/humble/setup.bash; source ~/ros2_ws/install/setup.bash 2>/dev/null
 DIR=${TB3_BAGS:-$HOME/tb3_bags}; mkdir -p $DIR
-CAM_TOPIC=${CAM_TOPIC:-/camera/image_raw/compressed}
+CAM_TOPIC=${CAM_TOPIC:-/camera/camera/color/image_raw/compressed}
 TOPICS="/scan /odom /imu /joint_states /battery_state /tf /tf_static /robot_description /cmd_vel
  $CAM_TOPIC /camera/camera_info
  /map /amcl_pose /particle_cloud /initialpose /plan /local_plan /goal_pose

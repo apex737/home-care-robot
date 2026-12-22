@@ -9,7 +9,7 @@
 #
 # 환경 변수 (기본값)
 #   MAP=~/maps/current.yaml (map.sh save 가 만듦. 없으면 시뮬 home-01.yaml)
-#   CAM_TOPIC=/camera/image_raw/compressed
+#   CAM_TOPIC=/camera/camera/color/image_raw/compressed
 #   VLM=0 (1 이면 애매할 때 VLM 에 묻기: 서버를 띄우고 tools/vlm/vlm_on.yaml 을 더함. down 은 VLM 서버도 끔)
 #   VISION_IMGSZ=960 (YOLO 입력 크기, 12/21 실물 비교로 정함)  VISION_MODEL= (빈 값 = vision.yaml 의 yolo26m-pose)
 #   RVIZ=true  SKIP_PREFLIGHT=0  STRICT=0 (1 이면 점검 FAIL 시 띄우지 않음)
@@ -23,7 +23,7 @@ B="bash $REPO/tools/sim/bg.sh"
 if [ -z "$MAP" ]; then
   MAP=$HOME/maps/current.yaml; [ -f $MAP ] || MAP=$(ros2 pkg prefix tb3_home)/share/tb3_home/maps/home-01.yaml
 fi
-CAM_TOPIC=${CAM_TOPIC:-/camera/image_raw/compressed}
+CAM_TOPIC=${CAM_TOPIC:-/camera/camera/color/image_raw/compressed}
 DEMO_YAML=${DEMO_YAML:-$HOME/tb3_demo/robot_demo.yaml}
 NAMES="robot mtx vision nav rviz"
 
