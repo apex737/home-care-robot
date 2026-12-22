@@ -18,7 +18,7 @@ from nav_msgs.msg import Odometry
 from rclpy.qos import qos_profile_sensor_data as Q
 from sensor_msgs.msg import BatteryState, CompressedImage, LaserScan
 from dock_aruco import ArucoConfig, ArucoHomeDetector
-from dock_core import (DockConfig, DockController, align_w, front_min, front_wall_angle, marker_lateral_offset, sector_min,
+from dock_core import (DockConfig, DockController, MarkerHeading, align_w, front_min, front_wall_angle, marker_lateral_offset, sector_min,
                        steer_w, wrap)
 
 STOP = '/tmp/dock_stop'
@@ -44,7 +44,7 @@ class T:
         s.n.create_subscription(LaserScan, '/scan', s.on_scan, Q)
         s.n.create_subscription(Odometry, '/odom', s.on_odom, Q)
         s.n.create_subscription(BatteryState, '/battery_state', lambda m: setattr(s, 'volt', m.voltage), Q)
-        s.n.create_subscription(CompressedImage, '/camera/image_raw/compressed', s.on_img, Q)
+        s.n.create_subscription(CompressedImage, P.get('camera_topic', '/camera/camera/color/image_raw/compressed'), s.on_img, Q)
 
     def on_scan(s, m): s.scan, s.ts = m, time.monotonic()
 
@@ -109,7 +109,7 @@ class T:
         s.spin(4.0)
         if s.scan is None or s.odom is None: raise Abort('/scan 또는 /odom 이 안 들어옴')
         n = s.n.count_publishers('/cmd_vel')
-        print(f'영상에서 마커 {s.seen}번 읽음, 배터리 {s.volt or 0:.2f}V, 다른 cmd_vel 발행자 {n}개, 벽 앞 정지 거리 {s.dock.cfg.stop_dist}m')
+        print(f'영상에서 마커 {s.seen}번 읽음, 배터리 {s.volt or 0:.2f}V, 다른 cmd_vel 발행자 {n}개, 벽 앞 정지 거리 {s.dock.cfg.stop_dist}m, 감속 {s.dock.cfg.slow_dist}m·닿음 {s.dock.cfg.touch_tol}m')
         s.report('지금')
         if s.jpg: open(f'{HERE}/dock_before.jpg', 'wb').write(s.jpg)
         bad = []
@@ -123,6 +123,7 @@ class T:
         if not a.go:
             print('점검 통과. 움직이려면 --go'); return
         s.pub = s.n.create_publisher(Twist, '/cmd_vel', 10); s.spin(0.8)
+        mk = P.get('dock_heading_source') == 'marker'; mh = MarkerHeading()   # 진입 방향: 마커 면 (휜 벽 대비)
         if a.undock:
             yaw = s.odom[2]; s.dock.start_undock(time.monotonic())
         else:
@@ -134,15 +135,22 @@ class T:
                 if abs(o.bearing_rad) <= P['dock_align_tol']: break
                 s.send(0, align_w(o.bearing_rad, P['dock_align_gain'], P['dock_align_max_w'], P['dock_align_min_w']))
             s.stop(); s.spin(0.4); w = s.wall(); s.report('정렬 끝')
-            yaw = wrap(s.odom[2] + (w if w is not None else s.obs.normal_yaw_rad)); s.dock.start_dock(time.monotonic())
+            if mk and s.ar() is not None:
+                yaw = wrap(s.odom[2] + s.ar().normal_yaw_rad); mh.reset(yaw)
+            else:
+                yaw = wrap(s.odom[2] + (w if w is not None else s.obs.normal_yaw_rad))
+            s.dock.start_dock(time.monotonic())
         tp = 0.0
         while not s.dock.done:                                    # 진입·이탈: robot_node _dock_steer 와 같음
             s.spin(0.05); now = time.monotonic()
             v, w = s.dock.step(now, s.front(), s.odom[3], s.odom[:2]); s.guard(v); lat = 0.0
             if v > 0:
-                e = s.wall()
-                if e is not None and abs(wrap(s.odom[2] + e - yaw)) < 0.45: yaw = wrap(s.odom[2] + e)
                 o = s.ar()
+                if mk and (mh.yaw is not None or (o is not None and o.forward_m >= P['dock_aruco_min_dist'])):
+                    if o is not None and o.forward_m >= P['dock_aruco_min_dist']: yaw = mh.update(s.odom[2], o.normal_yaw_rad)
+                else:
+                    e = s.wall()
+                    if e is not None and abs(wrap(s.odom[2] + e - yaw)) < 0.45: yaw = wrap(s.odom[2] + e)
                 if o is not None and o.forward_m >= P['dock_aruco_min_dist']:
                     lat = marker_lateral_offset(o.forward_m, o.left_m, wrap(yaw - s.odom[2])); s.lat = lat
             if v:
@@ -151,19 +159,21 @@ class T:
             if now - tp > 1.5:
                 tp = now; print(f'  {s.dock.state} 정면 {s.front():.3f}m 옆 {100 * lat:+.1f}cm w {w:+.2f} 마커 {"O" if s.ar() else "X"}', flush=True)
         s.stop(); s.spin(0.8)
-        print(f'결과: {s.dock.state}' + (f' ({s.dock.reason})' if s.dock.reason else '') + ('' if s.lat is None else f', 마지막으로 잰 옆 오차 {100 * s.lat:+.1f}cm'))
+        print(f'결과: {s.dock.state}' + (' (닿음 감지)' if s.dock.touched else '') + (f' ({s.dock.reason})' if s.dock.reason else '') + ('' if s.lat is None else f', 마지막으로 잰 옆 오차 {100 * s.lat:+.1f}cm'))
         s.report('멈춘 자리')
         if s.jpg: open(f'{HERE}/dock_after.jpg', 'wb').write(s.jpg)
 
 
 def main():
-    ap = argparse.ArgumentParser(); ap.add_argument('--go', action='store_true'); ap.add_argument('--undock', action='store_true')
+    ap = argparse.ArgumentParser(); ap.add_argument('--go', action='store_true'); ap.add_argument('--undock', action='store_true'); ap.add_argument('--dist', type=float, help='후진 거리 (m, 기본 dock_undock_dist)')
     a = ap.parse_args()
 
     def sig(*_): raise Abort('중지 신호')
     rclpy.init(signal_handler_options=rclpy.signals.SignalHandlerOptions.NO)
     for x in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP): signal.signal(x, sig)
+    if a.dist: P['dock_undock_dist'] = a.dist
     t, rc = T(a), 0
+    if a.dist: t.dock.cfg.undock_dist = a.dist
     try:
         t.run()
     except Abort as e:

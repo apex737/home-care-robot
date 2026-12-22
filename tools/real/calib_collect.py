@@ -21,7 +21,7 @@ from rclpy.qos import qos_profile_sensor_data as Q
 from sensor_msgs.msg import CompressedImage, LaserScan
 
 BODY = 0.13          # 이보다 가까운 라이다 점은 로봇 기둥 (실측 0.08~0.11m)
-CAM_FROM_LIDAR = 0.133
+CAM_FROM_LIDAR = 0.18      # 라이다 → 카메라 렌즈 앞뒤 거리 (리얼센스 12/22 대략, 회전 각도 상한 계산에만 씀. 라파캠 0.133)
 STOP_FILE = '/tmp/calib_stop'
 
 
@@ -74,7 +74,7 @@ class Collector:
         self.rec = False
         self.n.create_subscription(Odometry, '/odom', self.on_odom, Q)
         self.n.create_subscription(LaserScan, '/scan', self.on_scan, Q)
-        self.n.create_subscription(CompressedImage, '/camera/image_raw/compressed', self.on_img, Q)
+        self.n.create_subscription(CompressedImage, '/camera/camera/color/image_raw/compressed', self.on_img, Q)
         self.pub = None
         self.stamped = False
         self.x0 = self.y0 = self.yaw0 = self.front0 = None

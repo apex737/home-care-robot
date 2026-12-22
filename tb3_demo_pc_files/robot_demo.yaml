@@ -1,0 +1,7 @@
+# 시연 PC 전용 로봇 설정 (git 의 robot.yaml 위에 덮어씀)
+#   ros2 launch tb3_core robot.launch.py extra_params:=$HOME/tb3_demo/robot_demo.yaml
+# 토큰은 여기 적지 않고 환경변수 TB3_SERVER_TOKEN 으로 넣는다 (bashrc_snippet.sh)
+tb3_robot:
+  ros__parameters:
+    server_url: http://SERVER_IP:8080     # ← 12/19 서버 담당이 알려 주는 IP 로 바꾸기
+    idle_behavior: dock                   # 평소 HOME 대기 (데모 3장면 운영)

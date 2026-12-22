@@ -7,7 +7,8 @@ python3 - "$R" "$W/src/dock_params.json" <<'P' || exit 1
 import json, sys, yaml
 g = lambda p: yaml.safe_load(open(f'{sys.argv[1]}/{p}'))['tb3_robot']['ros__parameters']
 d = {**g('ros2_ws/src/tb3_core/config/robot.yaml'), **g('tools/real/real_overrides.yaml')}
-json.dump({k: v for k, v in d.items() if k.startswith(('dock_', 'camera_')) and not isinstance(v, str)}, open(sys.argv[2], 'w'))
+out = {k: v for k, v in d.items() if k.startswith(('dock_', 'camera_')) and (not isinstance(v, str) or k in ('camera_topic', 'dock_heading_source'))}
+json.dump(out, open(sys.argv[2], 'w')); print('카메라·도킹:', {k: out.get(k) for k in ('camera_y', 'camera_pitch', 'dock_stop_dist', 'dock_heading_source')})
 P
 C=$R/ros2_ws/src/tb3_core/tb3_core; cp $C/dock.py "$W/src/dock_core.py"; cp $C/aruco.py "$W/src/dock_aruco.py"; cp $R/tools/real/dock_test.py "$W/src/"
 ssh $O $H 'mkdir -p ~/dock_test; rm -f /tmp/dock_stop' && scp -q $O "$W"/src/* $H:dock_test/ || exit 1

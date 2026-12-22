@@ -52,7 +52,8 @@ from std_msgs.msg import Bool, Header, String
 
 from tb3_core.aruco import ArucoConfig, ArucoHomeDetector
 from tb3_core.captures import CaptureUploader
-from tb3_core.dock import (DockConfig, DockController, WallHeadingHold, align_w, front_min, front_wall_angle, lateral_offset,
+from tb3_core.dock import (DockConfig, DockController, MarkerHeading, WallHeadingHold, align_w, front_min, front_wall_angle,
+                           lateral_offset,
                            marker_lateral_offset, sector_min, steer_w, wrap)
 from tb3_core.emergency import EmergencyConfig, EmergencyFlow, PhotoConfig, PhotoSession
 from tb3_core.medication import MedicationConfig, MedicationFlow
@@ -115,6 +116,7 @@ class RobotNode(Node):
         p('dock_align_min_w', 0.15)        # 이보다 느리면 바퀴 마찰로 안 돎
         p('dock_align_timeout', 10.0)      # yaw 맞춤 상한 (s). 넘었을 때 오차가 dock_align_max_err 안이면 진입
         p('dock_align_max_err', 0.35)      #   … 넘거나 위치를 모르면 진입하지 않고 실패 (재시도 대기)
+        p('dock_heading_source', 'wall')   # 진입 방향 기준: wall(라이다 벽, 시뮬) / marker(마커 면, 보이는 동안만. 안 보이면 유지)
         p('dock_handoff_dist', 0.0)        # NAV2 이동 중 독 앞 목표점에 이만큼 들어오면 방향 맞추기를 독 정렬(마커)에 넘김 (m, 0 = 끔)
         p('dock_retry_sec', 15.0)          # 독 가기·진입 실패 뒤 다시 시도까지 (s)
         p('dock_left_margin', 0.10)        # docked 인데 정면 거리가 정차 기준 + 여유 + 이 값보다 2초 이어 멀면 독에서 밀려난 것으로 봄
@@ -432,6 +434,8 @@ class RobotNode(Node):
         self._undock_retry = False         # 이탈 끼임 뒤 한 번 더 후진했나
         self._dock_far_since = None
         self.dock_handoff_dist = float(g('dock_handoff_dist'))
+        self.dock_heading_marker = g('dock_heading_source') == 'marker'
+        self._marker_heading = MarkerHeading()
         self.dock_align_timeout, self.dock_retry_sec = g('dock_align_timeout'), g('dock_retry_sec')
         self.dock_heading_gain, self.dock_heading_max_w = g('dock_heading_gain'), g('dock_heading_max_w')
         self.dock_line_gain, self.dock_line_max_turn = g('dock_line_gain'), g('dock_line_max_turn')
@@ -1005,7 +1009,10 @@ class RobotNode(Node):
             # 정차 중 방향 유지: 앞범퍼가 벽에서 약 5cm 라 15° 만 돌아도 앞 모서리가 벽에 닿을 만큼 가까워진다
             # (시뮬 로봇은 정지 명령 뒤에도 천천히 돎, 실물은 사람이 건드린 경우). 라이다 벽 각도만 쓰고 카메라는 쓰지 않는다.
             # 수직 쪽으로 되돌리는 회전은 모서리를 벽에서 멀어지게 하는 방향이라 안전하다
-            w_err = self._wall_angle(self.dock_hold_sector_deg)
+            if self.dock_heading_marker and self._has_dock_yaw:
+                w_err = wrap(self._dock_yaw - self._odom_yaw)   # 마커 기준: 들어온 방향 유지 (휜 벽에 맞추지 않음)
+            else:
+                w_err = self._wall_angle(self.dock_hold_sector_deg)
             turn, e, ev = self.dock_hold.update(now, w_err, self._odom_yaw)
             if turn:
                 t = Twist()
@@ -1059,7 +1066,9 @@ class RobotNode(Node):
                 self._dock_fail(now, f'yaw 맞춤 못 함 ({src}, 오차 {err})')
                 return True
             wall_err = self._wall_angle()
-            if wall_err is not None and (map_err is None or abs(wrap(wall_err - map_err)) < 0.6):
+            if self.dock_heading_marker and ar is not None:
+                dock_yaw = wrap(self._odom_yaw + ar.normal_yaw_rad)
+            elif wall_err is not None and (map_err is None or abs(wrap(wall_err - map_err)) < 0.6):
                 dock_yaw = wrap(self._odom_yaw + wall_err)
             elif map_err is not None:
                 dock_yaw = wrap(self._odom_yaw + map_err)
@@ -1069,6 +1078,7 @@ class RobotNode(Node):
                                    f'{"없음" if wall_err is None else f"{wall_err:+.3f}rad"}) → 저속 진입')
             self.dock.start_dock(now)
             self.dock_phase, self._dock_yaw, self._dock_center = 'entering', dock_yaw, False
+            self._marker_heading.reset(dock_yaw if self.dock_heading_marker and ar is not None else None)
             self._has_dock_yaw = True
             self._aruco_seen = ar is not None
             self._aruco_last_lat = None
@@ -1091,7 +1101,7 @@ class RobotNode(Node):
                     w_err = self._wall_angle(self.dock_hold_sector_deg)
                     lat_note = '' if self._aruco_last_lat is None else f', 마커편차 {self._aruco_last_lat * 100:+.1f}cm'
                     self.get_logger().warning(
-                        f'[독] HOME 정차 (docked, ArUco={"O" if self._aruco_seen else "X"}{lat_note}, '
+                        f'[독] HOME 정차 (docked{", 벽에 닿음" if self.dock.touched else ""}, ArUco={"O" if self._aruco_seen else "X"}{lat_note}, '
                         f'재시도 {self.dock.retries}회, 정면 {"없음" if f is None else f"{f:.3f}m"}, '
                         f'벽 수직 오차 {"없음" if w_err is None else f"{w_err:+.3f}rad"})')
                 else:
@@ -1129,11 +1139,17 @@ class RobotNode(Node):
         """
         lat = 0.0
         if v > 0:
-            wall_err = self._wall_angle()
-            if wall_err is not None and abs(wrap(self._odom_yaw + wall_err - self._dock_yaw)) < 0.45:
-                self._dock_yaw = wrap(self._odom_yaw + wall_err)
-            heading_err = wrap(self._dock_yaw - self._odom_yaw)
             ar = self._fresh_aruco(time.monotonic())
+            if self.dock_heading_marker and (self._marker_heading.yaw is not None or
+                                             (ar is not None and ar.forward_m >= self.dock_aruco_min_dist)):
+                # 마커 면 기준: 보이는 동안 갱신, 사라지면(초근접) 마지막 방향 유지. 라이다 벽은 안 씀 (휜 벽)
+                if ar is not None and ar.forward_m >= self.dock_aruco_min_dist:
+                    self._dock_yaw = self._marker_heading.update(self._odom_yaw, ar.normal_yaw_rad)
+            else:
+                wall_err = self._wall_angle()
+                if wall_err is not None and abs(wrap(self._odom_yaw + wall_err - self._dock_yaw)) < 0.45:
+                    self._dock_yaw = wrap(self._odom_yaw + wall_err)
+            heading_err = wrap(self._dock_yaw - self._odom_yaw)
             if ar is not None and ar.forward_m >= self.dock_aruco_min_dist:
                 lat = marker_lateral_offset(ar.forward_m, ar.left_m, heading_err)
                 self._aruco_seen = True
