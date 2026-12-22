@@ -11,8 +11,9 @@ from launch_ros.actions import SetRemap
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('map'),
+        DeclareLaunchArgument('params', default_value=os.path.join(share('tb3_home'), 'config', 'nav2_params_real.yaml')),
         GroupAction([
             SetRemap('cmd_vel', 'cmd_vel_nav'), SetRemap('cmd_vel_smoothed', 'cmd_vel_laptop'),
             IncludeLaunchDescription(PythonLaunchDescriptionSource(os.path.join(share('nav2_bringup'), 'launch', 'bringup_launch.py')),
                                      launch_arguments={'use_sim_time': 'false', 'map': LaunchConfiguration('map'), 'slam': 'False', 'autostart': 'true', 'use_composition': 'True',
-                                                       'params_file': os.path.join(share('tb3_home'), 'config', 'nav2_params.yaml')}.items())])])
+                                                       'params_file': LaunchConfiguration('params')}.items())])])

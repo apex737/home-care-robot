@@ -1,0 +1,9 @@
+# 실물 시연(tools/real/up.sh, GUARD=1) 전용: real_overrides.yaml 위에 덮어씀. 시뮬 real_arena.yaml 과 같은 운영 값 + 안전 중계
+tb3_robot:
+  ros__parameters:
+    rooms_file: /home/ssafy/maps/real-home_rooms.yaml
+    idle_behavior: dock                  # 평소 HOME 대기 (시뮬과 같음)
+    ignore_after_end_sec: 60.0           # 장면마다 같은 자리를 다시 씀
+    cmd_vel_topic: /cmd_vel_laptop       # 회전·도킹·복약 접근 명령도 Pi 안전 중계기(nav_guard.py)를 거쳐 /cmd_vel 로
+    check_rooms: [bedroom, "bedroom:bed"]             # 12/22 시나리오 'HOME → 침실': 거실은 안 둘러봄 (거실에서 문 너머 침실 사람을 확인해 버림)
+    path_b_enabled: false                # 12/22 사용자: 평소·복귀 중 지나가며 본 사람은 무시 (낙상 확인은 출동 명령 뒤 침실에서만)

@@ -37,6 +37,13 @@ class RoomMap:
         # room_goals: [x, y] 또는 [x, y, yaw]. yaw 가 없거나 null 이면 go_to 가 '온 방향'으로 정한다
         self.goals = {k: (float(v[0]), float(v[1]), None if len(v) < 3 or v[2] is None else float(v[2]))
                       for k, v in (data.get('room_goals') or {}).items()}
+        # room_sweep: 방 도착 뒤 사람을 못 보면 도는 각도 (도, +반시계 / -시계). 없으면 360° (12/22 사용자: 침실은 들어선
+        # 방향 0시 → 4시까지면 방 전체가 보임 → 360° 는 낭비)
+        self.sweeps = {k: math.radians(float(v)) for k, v in (data.get('room_sweep') or {}).items()}
+        # doors: 방 사이 문 [{at: [x, y], axis: 지나가는 방향 yaw(rad)}]. 다른 방으로 갈 때 문 앞 approach m 지점을
+        # 먼저 거쳐 문과 일직선으로 선 뒤 통과 (12/22 시뮬: 문틀(칸막이 끝)을 긁음)
+        self.doors = [((float(d['at'][0]), float(d['at'][1])), float(d.get('axis', 0.0)), float(d.get('approach', 0.35)))
+                      for d in (data.get('doors') or [])]
         self.lying_zones = {k: [tuple(p) for p in v]
                             for k, v in (data.get('lying_allowed_zones') or {}).items()}
         # 사진 금지 방 (12/13 설계 결정 4번: 욕실). 응급 중에도 사진은 올리지 않고 실시간 영상만 유지
@@ -68,6 +75,23 @@ class RoomMap:
 
     def goal_of(self, room):
         return self.goals.get(room)
+
+    def door_waypoint(self, pose, goal):
+        """pose(x, y) 에서 goal(x, y) 이 다른 방이면 지금 방 쪽 문 앞 지점 (x, y, 문 통과 방향 yaw). 아니면 None."""
+        a, b = self.room_of(*pose[:2]), self.room_of(*goal[:2])
+        if a is None or b is None or a == b or not self.doors:
+            return None
+        (cx, cy), ax, d = min(self.doors, key=lambda t: math.hypot(t[0][0] - pose[0], t[0][1] - pose[1]))
+        ux, uy = math.cos(ax), math.sin(ax)
+        s = 1.0 if (pose[0] - cx) * ux + (pose[1] - cy) * uy >= 0 else -1.0
+        wx, wy = cx + s * d * ux, cy + s * d * uy
+        if math.hypot(pose[0] - wx, pose[1] - wy) < 0.12:      # 이미 문 앞
+            return None
+        return wx, wy, math.atan2(-s * uy, -s * ux)
+
+    def sweep_of(self, room):
+        """방 둘러보기 회전각 (rad, 부호 = 방향) 또는 None (360°)."""
+        return self.sweeps.get(room)
 
     def bed_in_sight(self, robot_xy, pos, margin=0.10, overshoot=0.30, step=0.02):
         """낮은 침대 위 사람 찾기 (12/21 실물: 침대 10cm, 카메라 10.6cm).

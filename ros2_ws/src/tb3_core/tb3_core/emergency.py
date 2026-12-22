@@ -4,6 +4,7 @@ robot_node 가 0.2초마다 step() 을 부르고, 돌려받은 '행동' 목록�
     ('go_to', x, y, yaw)       NAV2 로 이동
     ('spin', w)                제자리 회전 (cmd_vel 각속도 w)
     ('stop',)                  회전 멈춤
+    ('halt',)                  이동(NAV2) 취소하고 멈춤
     ('event', type, fields)    이벤트 전송 (fields: evidence / detail / target)
     ('found', position)        사람 확인 — 노드가 사진 촬영을 시작
 
@@ -36,6 +37,8 @@ class EmergencyConfig:
     upgrade_sec: float = 10.0      # 확인 뒤 바닥 누움 + 정지(로봇도 정지)가 이만큼 → ('upgrade',) (suspected → emergency)
     upgrade_ratio: float = 0.7     # 최근 upgrade_sec 창에서 이 비율 이상이 '바닥 누움 + 정지'면 격상 (12/14: 비전 흔들림 흡수,
                                    # 비전 낙상 필터의 '2초 중 70%'와 같은 방식)
+    transit_look: bool = False     # 방으로 가는 길에 보인 사람에서 멈춰 확인할지. 12/22 사용자: 시연에서는 방 자리 도착 전·복귀 중
+                                   # 사람은 모두 무시 (실물에서 문 앞에 잘못 계산된 사람을 쫓아감) → 기본 끔
     dark_ratio: float = 0.5        # 찾아본 시간 중 이 비율 넘게 어두웠으면 person_not_found 이유 = too_dark (12/13 결정 3번)
 
 
@@ -48,7 +51,8 @@ def evidence_from(obs, surface='unknown'):
 
 class EmergencyFlow:
     def __init__(self, target, known_person=False, cfg=None, known_evidence=None, rooms_plan=None):
-        """rooms_plan: 활동 미감지 탐색일 때 [(방 이름, (x, y, yaw 또는 None)), ...] 둘러볼 순서. target 은 None."""
+        """rooms_plan: 활동 미감지 탐색일 때 [(방 이름, (x, y, yaw 또는 None)[, 회전각 rad]), ...] 둘러볼 순서. target 은 None.
+        회전각: 그 방에서 사람을 못 보면 도는 각도 (부호 = 방향, 생략·None = 360°)."""
         self.cfg = cfg or EmergencyConfig()
         self.rooms_left = list(rooms_plan or [])
         self.room_mode = bool(self.rooms_left)  # 방을 차례로 둘러보는 중 (사람을 보면 False → 경로 A 접근)
@@ -66,6 +70,10 @@ class EmergencyFlow:
         self.hits = 0
         self.spin_start = None
         self.spin_yaw = 0.0
+        self.spin_goal = 2 * math.pi           # 이번 회전에서 돌 각도 (방 탐색은 방마다 다를 수 있음)
+        self.spin_dir = 1.0
+        self.room_sweep = None
+        self._transit_hits = 0
         self._last_yaw = None
         self.person_pos = None
         self.reported = None                 # 마지막으로 보낸 evidence
@@ -102,6 +110,13 @@ class EmergencyFlow:
             return self._next_goal(acts, 'approaching')
 
         if self.phase == 'room_going':
+            # 12/22: 가는 길(문 지날 때 등)에 사람이 화면에 2 tick 연속 → 멈추고 그 자리에서 확인 (예전: 도착 뒤에만 찾음)
+            fc = (obs or {}).get('frame_conf')
+            self._transit_hits = self._transit_hits + 1 if fc is not None and fc >= c.person_conf else 0
+            if c.transit_look and self._transit_hits >= 2:
+                self._transit_hits = 0
+                acts.append(('halt',))
+                return self._start_looking(now, acts)
             if nav_state in ('arrived', 'failed', 'idle'):   # 못 가도 그 자리에서라도 둘러본다
                 return self._start_looking(now, acts)
             return acts
@@ -136,8 +151,11 @@ class EmergencyFlow:
                 if not self.spun:
                     self.spun = True
                     self.phase, self.spin_start, self.spin_yaw = 'spinning', now, 0.0
+                    sw = self.room_sweep if self.room_mode else None
+                    self.spin_goal = abs(sw) if sw else 2 * math.pi
+                    self.spin_dir = -1.0 if sw and sw < 0 else 1.0
                     self._last_yaw = pose[2] if pose else None
-                    acts.append(('spin', c.spin_speed))
+                    acts.append(('spin', self.spin_dir * c.spin_speed))
                     return acts
                 return self._after_spot(now, acts, pick)
             return acts
@@ -150,11 +168,11 @@ class EmergencyFlow:
             if (obs or {}).get('frame_conf') is not None and obs['frame_conf'] >= c.person_conf:
                 acts.append(('stop',))                    # 사람이 화면에 들어옴 → 멈춰서 확인
                 return self._start_looking(now, acts)
-            limit = 2 * math.pi / c.spin_speed * c.spin_timeout_factor
-            if self.spin_yaw >= 2 * math.pi or now - self.spin_start >= limit:
+            limit = self.spin_goal / c.spin_speed * c.spin_timeout_factor
+            if self.spin_yaw >= self.spin_goal or now - self.spin_start >= limit:
                 acts.append(('stop',))
                 return self._after_spot(now, acts, pick)
-            acts.append(('spin', c.spin_speed))
+            acts.append(('spin', self.spin_dir * c.spin_speed))
             return acts
 
         if self.phase == 'found':
@@ -206,7 +224,9 @@ class EmergencyFlow:
         return acts
 
     def _next_room(self, acts):
-        self.room, g = self.rooms_left.pop(0)
+        r = self.rooms_left.pop(0)
+        self.room, g = r[0], r[1]
+        self.room_sweep = r[2] if len(r) > 2 else None
         self.spun, self.phase = False, 'room_going'
         acts.append(('go_to', g[0], g[1], g[2]))
         return acts

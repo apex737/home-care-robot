@@ -73,6 +73,7 @@ class GoTo:
         self.finished_at = None
 
         self._seq = 0                 # 목표마다 1씩 증가. 오래된 콜백 무시용
+        self._final = None            # 문 경유점을 먼저 가는 중이면 그 뒤 최종 목표 (x, y, yaw)
         self._goal_handle = None
         self._cancel_reason = None    # None / 'user' / 'timeout'
         self._timer = node.create_timer(0.5, self._check_timeout)
@@ -139,6 +140,18 @@ class GoTo:
         if not self._client.wait_for_server(timeout_sec=1.0):
             return self._finish(seq, FAILED, ERR_NAV2_UNAVAILABLE)
 
+        self._final = None
+        p = self.pose()
+        door = self.rooms.door_waypoint(p, (x, y)) if p and hasattr(self.rooms, 'door_waypoint') else None
+        self.state = MOVING
+        self.error = None
+        if door is not None:
+            self._final = (x, y, yaw)
+            self.node.get_logger().info(f'go_to #{seq} 문 앞 ({door[0]:.2f}, {door[1]:.2f}) 거쳐 감')
+            x, y, yaw = door
+        return self._send(seq, x, y, yaw, room)
+
+    def _send(self, seq, x, y, yaw, room=None):
         msg = NavigateToPose.Goal()
         msg.pose = PoseStamped()
         msg.pose.header.frame_id = self.map_frame
@@ -210,7 +223,12 @@ class GoTo:
         if seq != self._seq or self.state != MOVING:
             return      # cancel()(idle) 또는 timeout(failed)으로 이미 끝낸 목표
         status = fut.result().status
-        if status == GoalStatus.STATUS_SUCCEEDED:
+        if status == GoalStatus.STATUS_SUCCEEDED and self._final is not None:
+            fx, fy, fyaw = self._final           # 문 앞 도착 → 문과 일직선, 이제 최종 목표로
+            self._final = None
+            self._goal_handle = None
+            self._send(seq, fx, fy, fyaw, (self.target or {}).get('room'))
+        elif status == GoalStatus.STATUS_SUCCEEDED:
             self._finish(seq, ARRIVED, None)
         elif status == GoalStatus.STATUS_CANCELED:
             self._finish(seq, FAILED, ERR_CANCELED)

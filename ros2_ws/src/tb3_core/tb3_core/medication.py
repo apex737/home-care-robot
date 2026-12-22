@@ -50,6 +50,15 @@ class MedicationConfig:
     spin_timeout_factor: float = 1.6   # 2π / spin_speed × 이 값 경과 시 회전 종료로 간주
     wait_sec: float = 15.0             # 음성 전달(delivered) 뒤 약을 꺼내 가길 기다리는 시간 (s)
     voice_clip: str = 'med_reminder'   # 사람 확인 시 /tb3/speech 로 발행할 음성 클립 키
+    # 12/22 사용자: 사람 확인 뒤 사람 앞 close_gap(m) 까지 천천히 다가가 전달 → 기다림 → back_dist 후진 → 복귀.
+    # close_gap < 0 이면 끔 (예전처럼 approach_dist 자리에서 전달). 정면 라이다 거리 - lidar_to_tip = 로봇 앞끝(리얼센스)~사람
+    close_gap: float = -1.0
+    lidar_to_tip: float = 0.187        # 라이다 중심 → 로봇 앞끝 (리얼센스 앞면). 실물 도킹 0.197 정차 = 틈 1cm 에서 잼
+    close_speed: float = 0.06          # 다가가는 최고 속도 (m/s), 남은 거리 따라 줄임
+    close_max: float = 0.9             # 다가가는 최대 거리 (m). 넘으면 그 자리에서 전달
+    close_sec: float = 25.0            # 다가가기 시간 상한 (s)
+    close_far: float = 1.5             # 시작할 때 정면이 이보다 멀면 (사람이 정면에 없음) 다가가지 않음
+    back_dist: float = 0.25            # 전달 뒤 후진 거리 (m). 사람에 붙은 채로는 NAV2 가 길을 못 냄
 
 
 class MedicationFlow:
@@ -78,6 +87,9 @@ class MedicationFlow:
         self.spin_yaw: float = 0.0
         self._last_yaw: float | None = None
         self.wait_start: float | None = None
+        self.move_start: float | None = None
+        self.move_from: tuple[float, float] | None = None
+        self.close_note: str = ''
 
     @property
     def done(self) -> bool:
@@ -114,6 +126,8 @@ class MedicationFlow:
         pose: tuple[float, float, float] | None = None,
         pick: Callable | None = None,
         spin_done: bool = False,
+        front: float | None = None,
+        bearing: float | None = None,
     ) -> list[tuple]:
         """한 주기 판단을 수행하고 행동 목록을 반환한다.
 
@@ -122,6 +136,7 @@ class MedicationFlow:
         pose: (x, y, yaw) 또는 None (제자리 360° 회전 누적 각도 계산용)
         pick(target, dist, n, avoid) -> [(x, y, yaw), ...] 접근점 후보 함수
         spin_done: 외부에서 회전 완료 여부를 직접 줄 때 True
+        front: 정면 라이다 최소 거리 (m, 없으면 None), bearing: 사람 박스 방향 (rad, 왼쪽 +, 없으면 None)
         """
         if self.phase in ('undocking', 'done'):
             return []
@@ -150,11 +165,13 @@ class MedicationFlow:
             if not _at_least(now - self.look_start, c.settle_sec):
                 return acts
             if self._hit(obs, detected):
-                self.state = 'delivered'
-                self.phase = 'waiting'
-                self.wait_start = now
-                acts.append(('say', c.voice_clip))
-                return acts
+                if c.close_gap >= 0 and front is not None and front <= c.close_far:
+                    self.phase, self.move_start = 'closing', now
+                    self.move_from = (pose[0], pose[1]) if pose is not None else None
+                    return self._closing(now, acts, pose, front, bearing)
+                if c.close_gap >= 0:
+                    self.close_note = f'정면 {front if front is None else round(front, 2)}m → 다가가지 않음'
+                return self._deliver(now, acts)
             if _at_least(now - self.look_start, c.settle_sec + c.look_sec):
                 if not self.spun:
                     self.spun = True
@@ -183,16 +200,67 @@ class MedicationFlow:
             acts.append(('spin', c.spin_speed))
             return acts
 
+        if self.phase == 'closing':
+            return self._closing(now, acts, pose, front, bearing)
+
         if self.phase == 'waiting':
             assert self.wait_start is not None
             if _at_least(now - self.wait_start, c.wait_sec):
+                if self.move_from is not None and c.back_dist > 0:      # 다가갔으면 물러난 뒤 복귀
+                    self.phase, self.move_start = 'backing', now
+                    self.move_from = (pose[0], pose[1]) if pose is not None else None
+                    acts.append(('creep', -0.08, 0.0))
+                    return acts
                 self.phase = 'done'
                 acts.append(('done',))
+            return acts
+
+        if self.phase == 'backing':
+            gone = self._moved(pose)
+            if (gone is not None and gone >= c.back_dist) or _at_least(now - self.move_start, c.back_dist / 0.08 + 3.0):
+                acts.append(('stop',))
+                self.phase = 'done'
+                acts.append(('done',))
+                return acts
+            acts.append(('creep', -0.08, 0.0))
             return acts
 
         return acts
 
     # ------------------------------------------------------------------ 내부 도우미
+    def _deliver(self, now: float, acts: list[tuple]) -> list[tuple]:
+        self.state = 'delivered'
+        self.phase = 'waiting'
+        self.wait_start = now
+        acts.append(('say', self.cfg.voice_clip))
+        return acts
+
+    def _moved(self, pose) -> float | None:
+        if pose is None or self.move_from is None:
+            return None
+        return math.hypot(pose[0] - self.move_from[0], pose[1] - self.move_from[1])
+
+    def _closing(self, now, acts, pose, front, bearing):
+        """사람 앞 close_gap 까지 천천히 전진. 사람 박스 방향으로 조금씩 꺾음. 끝나면 정지 → 전달."""
+        c = self.cfg
+        stop_at = c.lidar_to_tip + c.close_gap
+        gone = self._moved(pose)
+        why = None
+        if front is not None and front <= stop_at:
+            why = f'틈 {100 * (front - c.lidar_to_tip):.1f}cm'
+        elif gone is not None and gone >= c.close_max:
+            why = f'최대 {c.close_max}m 감 (정면 {front}m)'
+        elif _at_least(now - self.move_start, c.close_sec):
+            why = f'{c.close_sec:.0f}초 넘음 (정면 {front}m)'
+        if why:
+            self.close_note = why
+            acts.append(('stop',))
+            return self._deliver(now, acts)
+        v = c.close_speed if front is None else max(0.025, min(c.close_speed, 0.6 * (front - stop_at)))
+        w = 0.0 if bearing is None else max(-0.3, min(0.3, 1.2 * bearing))
+        acts.append(('creep', v, w))
+        return acts
+
     def _hit(self, obs: dict | None, detected: bool | None) -> bool:
         if detected is not None:
             ok = bool(detected)

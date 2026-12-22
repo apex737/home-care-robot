@@ -132,3 +132,47 @@ def test_upgrade_with_flickering_activity():
         if ups:
             break
     assert ups and t < 11.0
+
+
+def test_room_sweep_turns_only_given_angle_clockwise():
+    """12/22 사용자: 침실은 들어선 방향 0시 → 4시 (시계 120°) 만 돌면 됨. 거실(회전각 없음)은 360° 그대로."""
+    import math
+    plan = [('living', (-0.2, 0.0, None)), ('bedroom', (1.4, -0.3, None), math.radians(-120))]
+    f = EmergencyFlow(None, rooms_plan=plan, cfg=EmergencyConfig(look_sec=1.0))
+    sim = Sim(f)
+    spins = {'living': [], 'bedroom': []}
+    for _ in range(1000):
+        if f.phase == 'not_found':
+            break
+        room = f.room
+        sim.run(0.2)
+        if f.phase == 'spinning':
+            spins[room].append(f.spin_dir * f.spin_goal)
+    assert f.phase == 'not_found'
+    assert math.isclose(spins['living'][0], 2 * math.pi)                # 거실 360° 반시계
+    assert math.isclose(spins['bedroom'][0], -math.radians(120))       # 침실 120° 시계
+    bed_spin = [a for a in sim.acts if a[0] == 'spin' and a[1] < 0]
+    assert 15 <= len(bed_spin) <= 25                                   # 0.1rad/tick → 약 21 tick (360° 면 63)
+
+
+def test_person_seen_on_the_way_halts_and_looks_there():
+    """12/22: 방으로 가는 길(문 지날 때)에 사람이 2 tick 연속 화면에 → NAV2 취소(halt)하고 그 자리에서 확인."""
+    f = EmergencyFlow(None, rooms_plan=PLAN, cfg=EmergencyConfig(look_sec=1.0, transit_look=True))
+    a = f.step(0.0, nav_state='idle', obs=None, pose=(0.0, 0.0, 0.0), pick=_pick)
+    assert f.phase == 'room_going'
+    seen = {'frame_conf': 0.7}
+    a = f.step(0.2, nav_state='moving', obs=seen, pose=(0.0, 0.0, 0.0), pick=_pick)
+    assert f.phase == 'room_going' and not any(x[0] == 'halt' for x in a)       # 1 tick 은 무시 (흔들림)
+    a = f.step(0.4, nav_state='moving', obs=seen, pose=(0.0, 0.0, 0.0), pick=_pick)
+    assert ('halt',) in a and f.phase == 'looking'
+
+
+def test_default_ignores_people_on_the_way():
+    """12/22 사용자: 시연에서는 방 자리 도착 전에 보인 사람은 무시 (기본 transit_look=False)."""
+    f = EmergencyFlow(None, rooms_plan=PLAN, cfg=EmergencyConfig(look_sec=1.0))
+    f.step(0.0, nav_state='idle', obs=None, pose=(0.0, 0.0, 0.0), pick=_pick)
+    for i in range(10):
+        a = f.step(0.2 * (i + 1), nav_state='moving', obs={'frame_conf': 0.9, 'detected': True, 'confidence': 0.9},
+                   pose=(0.0, 0.0, 0.0), pick=_pick)
+        assert not any(x[0] == 'halt' for x in a)
+    assert f.phase == 'room_going'

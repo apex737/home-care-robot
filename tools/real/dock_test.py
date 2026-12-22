@@ -84,6 +84,8 @@ class T:
         return v[1] if len(v) > 1 else 9.0
 
     def send(s, v, w):
+        if os.path.exists('/tmp/nav_stop') and (v or w):          # batt_watch.py 가 배터리·모터 오류로 세움
+            s.pub and s.pub.publish(Twist()); raise Abort('정지 파일 /tmp/nav_stop: ' + open('/tmp/nav_stop').read().strip())
         if s.pub:
             t = Twist(); t.linear.x, t.angular.z = float(v), float(w); s.pub.publish(t)
 
@@ -108,12 +110,14 @@ class T:
         a = s.a
         s.spin(4.0)
         if s.scan is None or s.odom is None: raise Abort('/scan 또는 /odom 이 안 들어옴')
-        n = s.n.count_publishers('/cmd_vel')
+        n = sum(i.node_name != 'batt_watch' for i in s.n.get_publishers_info_by_topic('/cmd_vel'))   # 감시기는 멈출 때만 냄
         print(f'영상에서 마커 {s.seen}번 읽음, 배터리 {s.volt or 0:.2f}V, 다른 cmd_vel 발행자 {n}개, 벽 앞 정지 거리 {s.dock.cfg.stop_dist}m, 감속 {s.dock.cfg.slow_dist}m·닿음 {s.dock.cfg.touch_tol}m')
         s.report('지금')
         if s.jpg: open(f'{HERE}/dock_before.jpg', 'wb').write(s.jpg)
         bad = []
         if n: bad.append('운전 창 등 다른 노드가 cmd_vel 을 내고 있음')
+        if s.volt is not None and s.volt < 10.8: bad.append(f'배터리 {s.volt:.2f}V < 10.8V')
+        if os.path.exists('/tmp/nav_stop'): bad.append('정지 파일 /tmp/nav_stop 있음 (batt_watch)')
         if not a.undock:
             if s.ar() is None: bad.append('마커가 안 보임')
             elif abs(s.obs.bearing_rad) > P['dock_align_max_err']: bad.append('마커가 너무 옆에 있음')

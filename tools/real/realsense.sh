@@ -13,7 +13,8 @@ export ROS_DOMAIN_ID=15 TB3_SIM_OUT=${TB3_REAL_OUT:-$HOME/tb3_real_out}; B="bash
 start() {
   ssh -o BatchMode=yes -o ConnectTimeout=8 $H "tmux has-session -t camera 2>/dev/null && { echo 'Pi 카메라 이미 켜져 있음'; exit 0; }
     pgrep -f '^/opt/ros/humble/lib/realsense2_camera/realsense2_camera_node' >/dev/null && { echo '다른 리얼센스 프로그램이 장치를 쓰는 중 → 끄고 다시'; exit 1; }
-    tmux new-session -d -s camera 'source /opt/ros/humble/setup.bash && export ROS_DOMAIN_ID=15 && ros2 launch realsense2_camera rs_launch.py enable_color:=true rgb_camera.color_profile:=640,480,$FPS enable_depth:=false enable_infra1:=false enable_infra2:=false enable_sync:=false align_depth.enable:=false pointcloud.enable:=false enable_gyro:=false enable_accel:=false initial_reset:=true 2>&1 | tee ~/camera.log'
+    printf '".camera.color.image_raw.jpeg_quality": ${QUALITY:-60}\\n' > ~/rs_quality.yaml
+    tmux new-session -d -s camera 'source /opt/ros/humble/setup.bash && export ROS_DOMAIN_ID=15 && ros2 launch realsense2_camera rs_launch.py config_file:=\$HOME/rs_quality.yaml enable_color:=true rgb_camera.color_profile:=640,480,$FPS enable_depth:=false enable_infra1:=false enable_infra2:=false enable_sync:=false align_depth.enable:=false pointcloud.enable:=false enable_gyro:=false enable_accel:=false initial_reset:=true 2>&1 | tee ~/camera.log'
     for i in \$(seq 1 20); do grep -q 'RealSense Node Is Up' ~/camera.log 2>/dev/null && { echo 'Pi 카메라 켜짐'; exit 0; }; sleep 1; done; echo '20초 안에 안 켜짐 → Pi 의 ~/camera.log'; exit 1"
 }
 view() { source /opt/ros/humble/setup.bash; $B start rs_view python3 $R/tools/real/rs_view.py $T; }

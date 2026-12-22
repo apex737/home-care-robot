@@ -5,7 +5,7 @@
 tb3_robot:
   ros__parameters:
     # Pi 카메라는 Wi-Fi 대역 때문에 압축 영상만 받는다 (raw 640x480 30fps ≈ 27MB/s 로 Wi-Fi 포화)
-    camera_topic: /camera/camera/color/image_raw/compressed   # 카메라 생존 확인 (12/22 라파캠 → 리얼센스 D435i 컬러, tools/real/realsense.sh)
+    camera_topic: /camera/camera/color/image_raw/compressed   # 리얼센스 JPEG 품질 60 (realsense.sh 가 켤 때 줌. 95 그대로면 침실에서 124KB·6Mbps → 교실 Wi-Fi 막힘, 12/22)
     camera_msg_type: compressed
     stream_topic: /camera/camera/color/image_raw/compressed   # 응급 영상 송출 (ffmpeg → MediaMTX)
     stream_msg_type: compressed
@@ -27,10 +27,14 @@ tb3_robot:
     # 0.18 로 두었더니 블록 벽을 밀고 지나감 → 마지막 6cm 를 1.5cm/s 로 가며 '바퀴는 가는데 벽 거리가 안 줄면' 닿음으로 정차
     dock_stop_dist: 0.20      # 안전거리 1cm: 앞이 라이다 0.187m 에서 닿음(12/22 닿음 감지) + 1cm + 감속 중 넘침 약 3mm
     dock_slow_dist: 0.06
-    dock_heading_source: marker   # 진입 방향은 마커 면 기준 (블록 벽이 라이다 높이에서 휘어 라이다로는 3.4° 틀어짐, 12/22)
+    dock_heading_source: wall     # 12/22 오후: marker → wall. 마커 면 기울기(10cm 마커, 0.5m)는 정렬 때 '오차 1°'라 하고 실제로는
+                                  # 벽과 7~10° 틀어짐 → 진입 끝 10~15°·옆 7~9cm 비뚤어짐 3회. 좌우는 계속 마커로. 라이다는 블록 벽 휨으로 약 3° 오차 (오전)
     dock_slow_speed: 0.015
     dock_touch_tol: 0.006     # 정차 거리 전에 닿으면(벽이 더 가까움) 여기서 멈춤
     dock_push_tol: 0.03       # 감속 구간 밖에서 벽이 3cm 밀리면 실패
     dock_limit_margin: 0.03   # 출발 때 잰 벽까지 거리보다 3cm 넘게 가면 실패
     dock_handoff_dist: 0.07   # 독 앞 7cm 안이면 NAV2 방향 맞추기를 건너뛰고 마커 정렬로 (12/21 도착 뒤 약 15초 헤맴. NAV2 는 5cm 안에서 돌기 시작)
     zone_margin: 0.10         # 침대 여유폭. 카메라 보정 뒤 오차가 수 cm 라 0.20 은 침대 옆 바닥 낙상까지 수면으로 봄 (12/21)
+    med_close_gap: 0.05       # 12/22 사용자: 복약은 서 있는 사람 앞 5cm 까지 다가가 전달 → 15초 대기 → 0.25m 후진 → 복귀
+    med_lidar_to_tip: 0.187   # 라이다 중심 → 리얼센스 앞면 (도킹 정면 0.197 = 틈 1cm 에서 잼)
+    arena_people_only: true   # 12/22: 응급 탐색·복약은 바닥 위치가 방 안(침대 구역 포함)인 사람만. 25cm 벽 너머 구경꾼 무시

@@ -4,6 +4,8 @@
 turtlebot3_node 는 속도 명령이 끊겨도 마지막 속도를 유지한다 → Wi-Fi 가 막히면 여기서 멈춘다.
 멈춤 조건: 명령 0.4초 끊김 / 노트북 신호(/nav_beat) 0.6초 넘게 늦음 / 라이다 끊김 / 진행 방향 가까운 장애물 / /tmp/nav_stop
 속도 상한: 직진 0.10, 후진 0.05 m/s, 회전 0.6 rad/s
+12/22: 저속(0.045 이하) 전진은 리얼센스 앞끝 + 4mm 까지 허용 (도킹 1cm 정차·복약 5cm 접근이 막히지 않게).
+       노트북 신호 지연은 '최근 30초 최소 지연'을 뺀 값으로 봄 (Pi·노트북 시계 차 약 0.3초가 늘 끼어 있어서)
 """
 import math, os, signal, sys, time
 import rclpy
@@ -14,6 +16,7 @@ from std_msgs.msg import Header
 
 VF, VB, W, STOP = 0.10, 0.05, 0.6, '/tmp/nav_stop'
 FRONT, REAR, HALF, GAP = 0.069, 0.197, 0.16, 0.08      # base_footprint 에서 앞·뒤 끝, 반폭, 멈출 여유 (m)
+TIP, SLOW_V = 0.123, 0.045                               # 리얼센스 앞끝, 이 속도 이하 전진은 TIP+4mm 까지 허용
 
 
 class Quit(Exception):
@@ -29,7 +32,14 @@ def main():
     now = time.monotonic
     n.create_subscription(Twist, '/cmd_vel_laptop', lambda m: s.update(cmd=m, tc=now()), 1)
     n.create_subscription(LaserScan, '/scan', lambda m: s.update(scan=m, ts=now()), Q)
-    n.create_subscription(Header, '/nav_beat', lambda m: s.update(lag=time.time() - m.stamp.sec - m.stamp.nanosec * 1e-9, tb=now()), 1)
+    lags = []                                            # (받은 시각, 지연) 최근 30초 → 시계 차 = 최소 지연
+
+    def on_beat(m):
+        raw = time.time() - m.stamp.sec - m.stamp.nanosec * 1e-9
+        t0 = now(); lags.append((t0, raw))
+        while lags and lags[0][0] < t0 - 30: lags.pop(0)
+        s.update(lag=raw - min(l for _, l in lags), tb=t0)
+    n.create_subscription(Header, '/nav_beat', on_beat, 1)
     end, was, said, moving = now() + float(sys.argv[1] if len(sys.argv) > 1 else 300), None, 0.0, False
     print('안전 중계 시작', flush=True)
     try:
@@ -49,7 +59,8 @@ def main():
                 for i, r in enumerate(m.ranges):
                     if not (0.13 < r < 1.0): continue
                     a = m.angle_min + i * m.angle_increment; x, y = r * math.cos(a) - 0.064, r * math.sin(a)
-                    if abs(y) < HALF and ((v > 0 and 0 < x < FRONT + GAP) or (v < 0 and -REAR - GAP < x < 0)): near += 1
+                    fl = TIP + 0.004 if v <= SLOW_V else FRONT + GAP
+                    if abs(y) < HALF and ((v > 0 and 0 < x < fl) or (v < 0 and -REAR - GAP < x < 0)): near += 1
                 if near >= 3: why, v = '진행 방향 장애물', 0.0
             if v or w or moving:
                 o = Twist(); o.linear.x, o.angular.z = float(v), float(w); pub.publish(o)
