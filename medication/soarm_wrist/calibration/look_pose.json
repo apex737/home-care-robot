@@ -1,0 +1,17 @@
+{
+  "q_deg": {
+    "shoulder_pan": -58.10989010989012,
+    "shoulder_lift": -10.725274725274726,
+    "elbow_flex": 13.53846153846154,
+    "wrist_flex": 84.13186813186813,
+    "wrist_roll": -9.186813186813188
+  },
+  "tip_m": [
+    0.1330040671917843,
+    0.15238759085983364,
+    0.06670953394967012
+  ],
+  "saved": "2026-12-22 10:11:42",
+  "camera": "/dev/v4l/by-id/usb-Innomaker_Innomaker-U20CAM-720P_SN0001-video-index0",
+  "image": "steps/logs/look_pose_saved.png"
+}

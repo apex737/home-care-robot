@@ -27,3 +27,6 @@ server/src/main/resources/static/
 
 # 약품 제어기 측정 사진
 medication/controller/tools/logs/
+
+# SO-ARM 손목 카메라 시험 사진 (약 40MB)
+medication/soarm_wrist/steps/logs/

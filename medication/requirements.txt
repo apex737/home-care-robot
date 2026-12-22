@@ -1,0 +1,10 @@
+# 약품 제어기 (노트북). python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+pyyaml
+numpy
+opencv-python          # test_camera.py 화면에 필요 (화면 없는 PC면 opencv-python-headless)
+pyrealsense2           # D435i
+pyserial               # Dobot, SO-ARM
+feetech-servo-sdk      # SO-ARM 모터 (import 이름 scservo_sdk)
+robodk                 # RoboDK 시뮬레이션 (adapter: robodk)
+scipy                  # RoboDK에서 SO-101 기구학 (v2 kinematics)
+# RP5 컨베이어 서버는 별도: sudo apt install python3-libgpiod (기존 conveyer_fixed.py와 같은 gpiod v1 API)

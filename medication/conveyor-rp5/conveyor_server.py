@@ -1,22 +1,21 @@
-#!/usr/bin/env python3
-"""
-컨베이어 TCP 서버 — 라즈베리파이 5 에서 실행. 약품 제어기(노트북)가 TCP 로 명령한다.
+# -*- coding: utf-8 -*-
+"""컨베이어 TCP 서버 — 라즈베리파이 5에서 실행. 모터 구동은 기존 conveyer_fixed.py와 같다
+(gpiod, DIR=17, STEP=27, ENABLE=22, 스텝 펄스 0.1ms/0.1ms, ENABLE은 0이 켜짐).
 
-    python3 conveyor_server.py                       # 기본: GPIO 모터 (설정은 아래 MOTOR_*)
-    python3 conveyor_server.py --backend fake        # 모터 없이 프로토콜만 시험 (노트북에서도 됨)
-    python3 conveyor_server.py --port 5050
+    python3 conveyor_server.py                 # 0.0.0.0:9000
+    python3 conveyor_server.py --dry-run       # GPIO 없이 (노트북에서 시험)
 
-프로토콜: 한 줄 JSON 요청 → 한 줄 JSON 응답 (drivers/conveyor.py 와 같음)
-  {"cmd": "run", "seconds": 3.0, "speed": 0.6}   다 돌고 멈춘 뒤 응답
-  {"cmd": "start", "speed": 0.6} / {"cmd": "stop"} / {"cmd": "status"}
+프로토콜: 한 줄에 JSON 하나 (UTF-8, '\n'으로 끝)
+    → {"cmd": "start"}   ← {"ok": true, "running": true}
+    → {"cmd": "stop"}    ← {"ok": true, "running": false}
+    → {"cmd": "status"}  ← {"ok": true, "running": false, "run_s": 0.0}
+    → {"cmd": "ping"}    ← {"ok": true, "running": true}   (돌리는 동안 keepalive)
 
 안전:
-  - 연결이 끊기거나 오류가 나면 모터를 멈춘다.
-  - start 로 켠 뒤 MAX_RUN_SECONDS 안에 stop 이 없으면 스스로 멈춘다(노트북이 죽어도 계속 돌지 않게).
-  - 서버 종료(Ctrl+C) 시 모터를 멈춘다.
-
-모터 연결은 실습 때 SSH 로 돌렸던 방식에 맞춰 GpioMotor 를 고친다.
-지금 값(gpiozero Motor + PWM)은 L298N 같은 일반 DC 모터 드라이버 기준의 자리표시다.
+  - 돌고 있을 때 WATCHDOG_S 동안 어느 클라이언트에서도 메시지가 없으면 스스로 정지 (제어기가 죽거나 와이파이가 끊겨도 멈춤)
+  - start를 보낸 연결이 끊기면 정지
+  - 한 번에 MAX_RUN_S 넘게 돌지 않음
+  - Ctrl+C / 종료 시 정지 후 GPIO 해제
 """
 import argparse
 import json
@@ -24,107 +23,137 @@ import socketserver
 import threading
 import time
 
-# ---- 모터 연결 (실습 코드에 맞춰 바꿀 곳) -------------------------------------
-MOTOR_FORWARD_PIN = 17     # BCM 번호
-MOTOR_BACKWARD_PIN = 27
-MOTOR_ENABLE_PIN = 22      # PWM(속도). 드라이버에 EN 핀이 없으면 None
-MAX_RUN_SECONDS = 20.0     # start 후 stop 이 없으면 이 시간 뒤 자동 정지
-# ------------------------------------------------------------------------------
+DIR_PIN = 17
+STEP_PIN = 27
+ENABLE_PIN = 22
+STEP_HALF_PERIOD_S = 0.0001     # 기존 코드와 같음
+DIRECTION = 0                   # 기존 코드와 같음 (반대로 가면 1)
 
-
-def log(msg):
-    print(f"{time.strftime('%H:%M:%S')} [conveyor] {msg}", flush=True)
-
-
-class FakeMotor:
-    def on(self, speed):
-        log(f"(fake) 모터 ON speed={speed}")
-
-    def off(self):
-        log("(fake) 모터 OFF")
+WATCHDOG_S = 2.0
+MAX_RUN_S = 60.0
 
 
 class GpioMotor:
     def __init__(self):
-        from gpiozero import Motor  # RP5: sudo apt install python3-gpiozero python3-lgpio
-        self.motor = Motor(forward=MOTOR_FORWARD_PIN, backward=MOTOR_BACKWARD_PIN,
-                           enable=MOTOR_ENABLE_PIN, pwm=True)
+        import gpiod
+        chip = gpiod.Chip('pinctrl-rp1', gpiod.Chip.OPEN_BY_LABEL)
+        self.dir_line = chip.get_line(DIR_PIN)
+        self.step_line = chip.get_line(STEP_PIN)
+        self.enable_line = chip.get_line(ENABLE_PIN)
+        self.dir_line.request(consumer="dir", type=gpiod.LINE_REQ_DIR_OUT, default_vals=[0])
+        self.step_line.request(consumer="step", type=gpiod.LINE_REQ_DIR_OUT, default_vals=[0])
+        self.enable_line.request(consumer="enable", type=gpiod.LINE_REQ_DIR_OUT, default_vals=[1])
 
-    def on(self, speed):
-        self.motor.forward(max(0.0, min(1.0, speed)))
+    def enable(self, on):
+        if on:
+            self.dir_line.set_value(DIRECTION)
+        self.enable_line.set_value(0 if on else 1)
 
-    def off(self):
-        self.motor.stop()
+    def step(self):
+        self.step_line.set_value(1)
+        time.sleep(STEP_HALF_PERIOD_S)
+        self.step_line.set_value(0)
+        time.sleep(STEP_HALF_PERIOD_S)
+
+    def release(self):
+        self.step_line.set_value(0)
+        self.enable_line.set_value(1)
+        for line in (self.dir_line, self.step_line, self.enable_line):
+            line.release()
+
+
+class FakeMotor:
+    def enable(self, on):
+        print("[dry-run] enable", on, flush=True)
+
+    def step(self):
+        time.sleep(STEP_HALF_PERIOD_S * 2)
+
+    def release(self):
+        print("[dry-run] release", flush=True)
 
 
 class Conveyor:
     def __init__(self, motor):
         self.motor = motor
         self.lock = threading.Lock()
-        self.state = "stopped"
-        self.watchdog = None
+        self.running = False
+        self.thread = None
+        self.started_at = 0.0
+        self.owner = None
+        self.last_msg = time.monotonic()
 
-    def start(self, speed):
+    def _loop(self):
+        while self.running:
+            self.motor.step()
+
+    def start(self, owner):
         with self.lock:
-            self.motor.on(speed)
-            self.state = "running"
-            self._arm_watchdog()
+            self.owner = owner
+            if self.running:
+                return
+            self.motor.enable(True)
+            self.running = True
+            self.started_at = time.monotonic()
+            self.thread = threading.Thread(target=self._loop, daemon=True)
+            self.thread.start()
+            print("Conveyor started", flush=True)
 
-    def stop(self):
+    def stop(self, why=""):
         with self.lock:
-            self.motor.off()
-            self.state = "stopped"
-            if self.watchdog:
-                self.watchdog.cancel()
-                self.watchdog = None
+            if not self.running:
+                return
+            self.running = False
+            if self.thread is not None:
+                self.thread.join()
+            self.motor.enable(False)
+            self.owner = None
+            print(f"Conveyor stopped {why}", flush=True)
 
-    def run(self, seconds, speed):
-        seconds = max(0.0, min(float(seconds), MAX_RUN_SECONDS))
-        self.start(speed)
-        try:
-            time.sleep(seconds)
-        finally:
-            self.stop()
+    def run_s(self):
+        return round(time.monotonic() - self.started_at, 2) if self.running else 0.0
 
-    def _arm_watchdog(self):
-        if self.watchdog:
-            self.watchdog.cancel()
-        self.watchdog = threading.Timer(MAX_RUN_SECONDS, self._timeout)
-        self.watchdog.daemon = True
-        self.watchdog.start()
-
-    def _timeout(self):
-        log(f"{MAX_RUN_SECONDS}s 동안 stop 이 없어 자동 정지")
-        self.stop()
+    def watchdog(self):
+        while True:
+            time.sleep(0.1)
+            if not self.running:
+                continue
+            if time.monotonic() - self.last_msg > WATCHDOG_S:
+                self.stop(f"(watchdog: {WATCHDOG_S}s 동안 메시지 없음)")
+            elif self.run_s() > MAX_RUN_S:
+                self.stop(f"(최대 {MAX_RUN_S}s)")
 
 
-CONVEYOR = None
+CONV = None
 
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
-        peer = self.client_address[0]
-        for raw in self.rfile:
-            try:
-                req = json.loads(raw.decode() or "{}")
-                cmd = req.get("cmd")
-                speed = float(req.get("speed", 0.6))
-                if cmd == "run":
-                    log(f"{peer} run {req.get('seconds')}s speed={speed}")
-                    CONVEYOR.run(req.get("seconds", 0), speed)
-                elif cmd == "start":
-                    log(f"{peer} start speed={speed}")
-                    CONVEYOR.start(speed)
+        peer = "%s:%s" % self.client_address
+        try:
+            for raw in self.rfile:
+                CONV.last_msg = time.monotonic()
+                try:
+                    cmd = json.loads(raw.decode("utf-8")).get("cmd")
+                except ValueError:
+                    cmd = raw.decode("utf-8", "replace").strip()     # 'start' 같은 평문도 받음
+                if cmd == "start":
+                    CONV.start(peer)
                 elif cmd == "stop":
-                    log(f"{peer} stop")
-                    CONVEYOR.stop()
-                elif cmd != "status":
-                    raise ValueError(f"unknown cmd: {cmd}")
-                resp = {"ok": True, "state": CONVEYOR.state}
-            except Exception as e:
-                CONVEYOR.stop()
-                resp = {"ok": False, "error": f"{type(e).__name__}: {e}", "state": CONVEYOR.state}
-            self.wfile.write((json.dumps(resp) + "\n").encode())
+                    CONV.stop(f"(요청 {peer})")
+                elif cmd not in ("status", "ping"):
+                    self._reply({"ok": False, "error": f"unknown cmd {cmd!r}"})
+                    continue
+                self._reply({"ok": True, "running": CONV.running, "run_s": CONV.run_s()})
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            if CONV.running and CONV.owner == peer:
+                CONV.stop(f"(start한 연결 {peer} 끊김)")
+
+    def _reply(self, obj):
+        self.wfile.write((json.dumps(obj) + "\n").encode("utf-8"))
+        self.wfile.flush()
 
 
 class Server(socketserver.ThreadingTCPServer):
@@ -133,23 +162,25 @@ class Server(socketserver.ThreadingTCPServer):
 
 
 def main():
-    global CONVEYOR
-    ap = argparse.ArgumentParser()
+    global CONV
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="0.0.0.0")
-    ap.add_argument("--port", type=int, default=5050)
-    ap.add_argument("--backend", choices=["gpio", "fake"], default="gpio")
-    a = ap.parse_args()
-    CONVEYOR = Conveyor(GpioMotor() if a.backend == "gpio" else FakeMotor())
-    CONVEYOR.stop()
-    log(f"대기 {a.host}:{a.port} backend={a.backend} (Ctrl+C 로 종료)")
-    with Server((a.host, a.port), Handler) as srv:
-        try:
-            srv.serve_forever()
-        except KeyboardInterrupt:
-            pass
-        finally:
-            CONVEYOR.stop()
-            log("종료")
+    ap.add_argument("--port", type=int, default=9000)
+    ap.add_argument("--dry-run", action="store_true", help="GPIO 없이")
+    args = ap.parse_args()
+    motor = FakeMotor() if args.dry_run else GpioMotor()
+    CONV = Conveyor(motor)
+    threading.Thread(target=CONV.watchdog, daemon=True).start()
+    srv = Server((args.host, args.port), Handler)
+    print(f"conveyor server {args.host}:{args.port} (watchdog {WATCHDOG_S}s, max {MAX_RUN_S}s)", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("Program terminated", flush=True)
+    finally:
+        CONV.stop("(종료)")
+        motor.release()
+        srv.server_close()
 
 
 if __name__ == "__main__":
