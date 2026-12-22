@@ -5,7 +5,7 @@ from tb3_core.medication import MedicationConfig, MedicationFlow
 def _run(cfg, front_fn, ticks=600):
     f = MedicationFlow('c1', (1.0, 0.0), cfg)
     x, t, acts = 0.0, 0.0, []
-    person = {'detected': True, 'confidence': 0.9, 'frame_conf': 0.9}
+    person = {'detected': True, 'confidence': 0.9, 'frame_conf': 0.9, 'posture': 'standing'}
     nav = 'idle'
     for _ in range(ticks):
         a = f.step(t, nav_state=nav, obs=person, pose=(x, 0.0, 0.0),
@@ -42,3 +42,35 @@ def test_no_close_when_nothing_in_front_or_disabled():
     assert f.state == 'delivered' and not any(a[0] == 'creep' for a in acts)
     f, acts, _ = _run(MedicationConfig(look_sec=1.0, wait_sec=1.0), lambda x: 0.8)
     assert f.state == 'delivered' and not any(a[0] == 'creep' for a in acts)
+
+
+def _flow_closing_cfg():
+    from tb3_core.medication import MedicationConfig, MedicationFlow
+    cfg = MedicationConfig(close_gap=0.05, settle_sec=0.0, found_frames=1)
+    f = MedicationFlow('cmd-x', (1.0, 0.0), cfg=cfg)
+    f.phase, f.look_start = 'looking', 0.0
+    return f
+
+
+def test_lying_person_is_not_approached():
+    """12/22 시뮬: 바닥에 쓰러진 사람에게 복약 다가가기 → 라이다에 안 보여 밟고 지나감."""
+    f = _flow_closing_cfg()
+    obs = {'detected': True, 'confidence': 0.9, 'posture': 'lying', 'lying_confirmed': True}
+    acts = f.step(1.0, nav_state='arrived', obs=obs, pose=(0, 0, 0), front=1.0, bearing=0.0, person_dist=0.5)
+    assert f.phase != 'closing' and not any(a[0] == 'creep' for a in acts)
+    assert '자세' in f.close_note
+
+
+def test_lidar_seeing_wall_behind_person_is_not_approached():
+    f = _flow_closing_cfg()
+    obs = {'detected': True, 'confidence': 0.9, 'posture': 'standing'}
+    acts = f.step(1.0, nav_state='arrived', obs=obs, pose=(0, 0, 0), front=1.2, bearing=0.0, person_dist=0.6)
+    assert f.phase != 'closing' and not any(a[0] == 'creep' for a in acts)
+    assert '라이다' in f.close_note
+
+
+def test_standing_person_seen_by_lidar_is_approached():
+    f = _flow_closing_cfg()
+    obs = {'detected': True, 'confidence': 0.9, 'posture': 'standing'}
+    acts = f.step(1.0, nav_state='arrived', obs=obs, pose=(0, 0, 0), front=0.7, bearing=0.0, person_dist=0.75)
+    assert f.phase == 'closing' and any(a[0] == 'creep' for a in acts)

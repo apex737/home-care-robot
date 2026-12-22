@@ -40,6 +40,8 @@ class EmergencyConfig:
     transit_look: bool = False     # 방으로 가는 길에 보인 사람에서 멈춰 확인할지. 12/22 사용자: 시연에서는 방 자리 도착 전·복귀 중
                                    # 사람은 모두 무시 (실물에서 문 앞에 잘못 계산된 사람을 쫓아감) → 기본 끔
     dark_ratio: float = 0.5        # 찾아본 시간 중 이 비율 넘게 어두웠으면 person_not_found 이유 = too_dark (12/13 결정 3번)
+    near_found_dist: float = 1.0   # 방 탐색 중 본 사람이 이보다 가까우면 다가가지 않고 이 자리에서 확인 (12/22: 침대 앞 0.5m 에서
+                                   # 침대 사람에게 '다가가려다' 안전한 접근점이 없어 사람 좌표(침대 안)로 가다 nav_failed → 못 찾음)
 
 
 def evidence_from(obs, surface='unknown'):
@@ -139,7 +141,7 @@ class EmergencyFlow:
                 return acts
             if self._hit(obs):
                 if self.room_mode and gpos is not None:
-                    return self._approach_seen(gpos, acts, pick)
+                    return self._approach_seen(gpos, acts, pick, pose=pose, obs=obs, surface=surface)
                 if gpos is None and self.target is None and pose is not None:
                     # 방 탐색 중 바닥 좌표를 못 구함(침대 위 사람은 박스 아래점이 수평선 위) → 로봇 앞 1m 로 추정
                     gpos = (pose[0] + math.cos(pose[2]), pose[1] + math.sin(pose[2]))
@@ -231,10 +233,14 @@ class EmergencyFlow:
         acts.append(('go_to', g[0], g[1], g[2]))
         return acts
 
-    def _approach_seen(self, gpos, acts, pick):
-        """방을 둘러보다 사람을 봄 → 그 위치를 목표로 경로 A 와 같은 접근 (도착 → looking → found)."""
+    def _approach_seen(self, gpos, acts, pick, pose=None, obs=None, surface='unknown'):
+        """방을 둘러보다 사람을 봄 → 그 위치를 목표로 경로 A 와 같은 접근 (도착 → looking → found).
+        이미 가깝거나(near_found_dist) 안전한 접근점이 없으면 사람 좌표로 직접 가지 않고 이 자리에서 확인한다 (12/22)."""
         self.room_mode, self.target, self.spun = False, tuple(gpos[:2]), False
-        self.goals = list(pick(self.target, self.cfg.approach_dist, self.cfg.max_approach_tries, ()))
+        near = pose is not None and math.hypot(gpos[0] - pose[0], gpos[1] - pose[1]) <= self.cfg.near_found_dist
+        self.goals = [] if near else list(pick(self.target, self.cfg.approach_dist, self.cfg.max_approach_tries, ()))
+        if not self.goals:
+            return self._found(obs, surface, self.target, acts)
         return self._next_goal(acts, 'approaching')
 
     def _not_found(self, acts):

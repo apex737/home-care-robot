@@ -176,3 +176,38 @@ def test_default_ignores_people_on_the_way():
                    pose=(0.0, 0.0, 0.0), pick=_pick)
         assert not any(x[0] == 'halt' for x in a)
     assert f.phase == 'room_going'
+
+
+def _to_bedroom_looking(f, sim):
+    for _ in range(600):
+        if f.room == 'bedroom' and f.phase == 'looking':
+            break
+        sim.run(0.2)
+    assert f.room == 'bedroom' and f.phase == 'looking'
+
+
+def test_person_already_near_is_confirmed_in_place():
+    """12/22 시뮬: 침대 앞 자리에서 0.5m 앞 침대 사람에게 다가가려다 접근점이 없어 침대 안으로 가다 실패 → 못 찾음."""
+    f = EmergencyFlow(None, rooms_plan=PLAN, cfg=EmergencyConfig(look_sec=1.0))
+    sim = Sim(f)
+    _to_bedroom_looking(f, sim)
+    n = len(sim.acts)
+    person = {'detected': True, 'confidence': 0.8, 'posture': 'lying', 'activity': 'stationary'}
+    acts = sim.run(3, obs=person, ground=('furniture', (0.3, 0.4)))     # 로봇 (0,0) 에서 0.5m
+    assert _gotos(acts[n:]) == []                                         # 움직이지 않음
+    found = [e for e in _events(acts[n:]) if e[0] == 'person_found']
+    assert found and found[0][1]['target'] == (0.3, 0.4) and found[0][1]['evidence']['surface'] == 'furniture'
+
+
+def test_person_with_no_safe_spot_is_confirmed_in_place():
+    f = EmergencyFlow(None, rooms_plan=PLAN, cfg=EmergencyConfig(look_sec=1.0))
+    sim = Sim(f)
+    _to_bedroom_looking(f, sim)
+    n = len(sim.acts)
+    person = {'detected': True, 'confidence': 0.8, 'posture': 'lying', 'activity': 'stationary'}
+    for _ in range(15):                                                  # 접근점 후보가 하나도 없음 (벽 쪽 사람)
+        sim.acts += f.step(sim.t, nav_state='arrived', obs=person, pose=(0.0, 0.0, 0.0),
+                           pick=lambda *a, **k: [], ground=('floor', (1.6, -0.5)))
+        sim.t += 0.2
+    assert _gotos(sim.acts[n:]) == []                                     # 사람 좌표로 직접 가지 않음
+    assert any(e[0] == 'person_found' for e in _events(sim.acts[n:]))

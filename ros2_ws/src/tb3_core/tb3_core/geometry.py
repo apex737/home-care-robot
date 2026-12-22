@@ -150,3 +150,43 @@ def look_from_rank(goal, target, robot_xy, look_from):
     th = math.atan2(goal[1] - ty, goal[0] - tx)
     rel = math.atan2(math.sin(th - base), math.cos(th - base))
     return 0 if (rel < 0) == (look_from == 'left') else 1
+
+
+# ------------------------------------------------------------------ 제자리 회전 안전 (12/22)
+# 로봇 몸은 직사각형 [앞 0.16, 뒤 -0.24, 옆 ±0.19] (nav2_params_real footprint) → 제자리에서 돌면 뒤 모서리가 반경 0.306m 원을 그린다.
+# 접근점이 costmap '비용 98 미만'(= 중심에서 안쪽 반경 0.16m 만 비어 있음)이면 통과하던 탓에, 벽에서 0.25~0.30m 자리에 서서
+# 둘러보기·방향 틀기 때 뒤 모서리가 벽을 긁었다 (12/22 시뮬: 침실 왼쪽 벽 (-2.09,-0.67), 칸막이 쪽 (-1.74,-0.31) 에서 막힘).
+
+def turn_clear(grid, x, y, r):
+    """(x, y) 에서 제자리 회전해도 되나: 벽·장애물 면이 r 보다 멀다 (반경 r + 반 칸 안에 costmap 치명 칸 100 이 없음).
+    grid: nav_msgs/OccupancyGrid 꼴 (info.resolution/width/height/origin.position, data). None 이면 판단 못 함 → True."""
+    if grid is None:
+        return True
+    info = grid.info
+    res, w, h = info.resolution, info.width, info.height
+    ox, oy = info.origin.position.x, info.origin.position.y
+    rr = r + res / 2                     # 칸 중심으로 재므로 벽 면은 최대 반 칸 더 가까울 수 있음 → 그만큼 보수적으로
+    k = int(math.ceil(rr / res)) + 1
+    ci, cj = int((x - ox) / res), int((y - oy) / res)
+    data = grid.data
+    for j in range(max(0, cj - k), min(h, cj + k + 1)):
+        dy = oy + (j + 0.5) * res - y
+        for i in range(max(0, ci - k), min(w, ci + k + 1)):
+            dx = ox + (i + 0.5) * res - x
+            if dx * dx + dy * dy <= rr * rr and data[j * w + i] >= 100:
+                return False
+    return True
+
+
+def nearest_turn_clear(grid, x, y, r, max_shift, step=0.02, ok_fn=None):
+    """(x, y) 가 회전 불안전하면 max_shift 안에서 가장 가까운 안전한 점 (ok_fn(x, y) 도 만족). 없으면 None. 이미 안전하면 (x, y)."""
+    if turn_clear(grid, x, y, r):
+        return x, y
+    n = int(max_shift / step)
+    offs = sorted(((a * step, b * step) for a in range(-n, n + 1) for b in range(-n, n + 1)
+                   if 0 < (a * a + b * b) * step * step <= max_shift * max_shift), key=lambda d: d[0] ** 2 + d[1] ** 2)
+    for dx, dy in offs:
+        nx, ny = x + dx, y + dy
+        if (ok_fn is None or ok_fn(nx, ny)) and turn_clear(grid, nx, ny, r):
+            return nx, ny
+    return None

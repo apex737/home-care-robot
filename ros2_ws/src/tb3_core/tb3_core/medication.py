@@ -59,6 +59,10 @@ class MedicationConfig:
     close_sec: float = 25.0            # 다가가기 시간 상한 (s)
     close_far: float = 1.5             # 시작할 때 정면이 이보다 멀면 (사람이 정면에 없음) 다가가지 않음
     back_dist: float = 0.25            # 전달 뒤 후진 거리 (m). 사람에 붙은 채로는 NAV2 가 길을 못 냄
+    # 12/22 시뮬: 바닥에 쓰러진 사람(높이 8cm)은 라이다(17cm)에 안 보여 뒤쪽 벽까지 전진하다 사람을 밟음 → 다가가기 조건
+    close_postures: tuple = ('standing', 'sitting')   # 이 자세일 때만 다가감 (누움·모름이면 지금 자리에서 전달)
+    close_match: float = 0.35          # 정면 라이다 거리와 카메라로 잰 사람 거리(라이다 기준) 차가 이보다 크면 라이다가 사람이
+                                       # 아닌 뒤쪽(벽)을 보는 것 → 다가가지 않음
 
 
 class MedicationFlow:
@@ -128,6 +132,7 @@ class MedicationFlow:
         spin_done: bool = False,
         front: float | None = None,
         bearing: float | None = None,
+        person_dist: float | None = None,
     ) -> list[tuple]:
         """한 주기 판단을 수행하고 행동 목록을 반환한다.
 
@@ -137,6 +142,7 @@ class MedicationFlow:
         pick(target, dist, n, avoid) -> [(x, y, yaw), ...] 접근점 후보 함수
         spin_done: 외부에서 회전 완료 여부를 직접 줄 때 True
         front: 정면 라이다 최소 거리 (m, 없으면 None), bearing: 사람 박스 방향 (rad, 왼쪽 +, 없으면 None)
+        person_dist: 카메라 바닥 투영으로 잰 사람까지 거리 (라이다 기준 m, 없으면 None)
         """
         if self.phase in ('undocking', 'done'):
             return []
@@ -165,12 +171,13 @@ class MedicationFlow:
             if not _at_least(now - self.look_start, c.settle_sec):
                 return acts
             if self._hit(obs, detected):
-                if c.close_gap >= 0 and front is not None and front <= c.close_far:
+                why_not = self._close_blocked(obs, detected, front, person_dist)
+                if c.close_gap >= 0 and why_not is None:
                     self.phase, self.move_start = 'closing', now
                     self.move_from = (pose[0], pose[1]) if pose is not None else None
-                    return self._closing(now, acts, pose, front, bearing)
+                    return self._closing(now, acts, pose, front, bearing, obs)
                 if c.close_gap >= 0:
-                    self.close_note = f'정면 {front if front is None else round(front, 2)}m → 다가가지 않음'
+                    self.close_note = f'{why_not} → 다가가지 않음'
                 return self._deliver(now, acts)
             if _at_least(now - self.look_start, c.settle_sec + c.look_sec):
                 if not self.spun:
@@ -201,7 +208,7 @@ class MedicationFlow:
             return acts
 
         if self.phase == 'closing':
-            return self._closing(now, acts, pose, front, bearing)
+            return self._closing(now, acts, pose, front, bearing, obs)
 
         if self.phase == 'waiting':
             assert self.wait_start is not None
@@ -240,13 +247,30 @@ class MedicationFlow:
             return None
         return math.hypot(pose[0] - self.move_from[0], pose[1] - self.move_from[1])
 
-    def _closing(self, now, acts, pose, front, bearing):
-        """사람 앞 close_gap 까지 천천히 전진. 사람 박스 방향으로 조금씩 꺾음. 끝나면 정지 → 전달."""
+    def _close_blocked(self, obs, detected, front, person_dist):
+        """다가가면 안 되는 이유 (없으면 None). 서 있거나 앉은 사람이 라이다 정면에 있을 때만 다가간다."""
+        c = self.cfg
+        if front is None or front > c.close_far:
+            return f'정면 {front if front is None else round(front, 2)}m'
+        if detected is None:                                  # 실제 관찰 (단위 시험의 detected=True 는 자세 정보 없음)
+            o = obs or {}
+            posture = o.get('posture') or 'unknown'
+            if o.get('lying_confirmed') or posture not in c.close_postures:
+                return f'자세 {posture}{" (누움 확정)" if o.get("lying_confirmed") else ""}'
+        if person_dist is not None and abs(front - person_dist) > c.close_match:
+            return f'라이다 정면 {front:.2f}m ≠ 사람 {person_dist:.2f}m (사람이 라이다에 안 보임)'
+        return None
+
+    def _closing(self, now, acts, pose, front, bearing, obs=None):
+        """사람 앞 close_gap 까지 천천히 전진. 사람 박스 방향으로 조금씩 꺾음. 끝나면 정지 → 전달.
+        다가가는 중 사람이 누움으로 확정되면 바로 멈춘다 (12/22)."""
         c = self.cfg
         stop_at = c.lidar_to_tip + c.close_gap
         gone = self._moved(pose)
         why = None
-        if front is not None and front <= stop_at:
+        if (obs or {}).get('lying_confirmed'):
+            why = f'사람이 누움 → 멈춤 (정면 {front}m)'
+        elif front is not None and front <= stop_at:
             why = f'틈 {100 * (front - c.lidar_to_tip):.1f}cm'
         elif gone is not None and gone >= c.close_max:
             why = f'최대 {c.close_max}m 감 (정면 {front}m)'

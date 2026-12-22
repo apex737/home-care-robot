@@ -59,7 +59,8 @@ from tb3_core.emergency import EmergencyConfig, EmergencyFlow, PhotoConfig, Phot
 from tb3_core.medication import MedicationConfig, MedicationFlow
 from tb3_core.events import EventIdGen, EventSender, Incident
 from tb3_core.outbox import Outbox
-from tb3_core.geometry import (GroundProjector, approach_candidates, disc_points, look_from_rank, point_toward,
+from tb3_core.geometry import (GroundProjector, approach_candidates, nearest_turn_clear, turn_clear,  # noqa: E501
+                               disc_points, look_from_rank, point_toward,
                                side_views)
 from tb3_core.streamer import Streamer
 from tb3_core.stuck import StallMonitor, rear_clear, rear_min
@@ -206,6 +207,9 @@ class RobotNode(Node):
         p('costmap_topic', '/global_costmap/costmap')   # 접근점이 빈 곳인지 (OccupancyGrid 0~100)
         p('approach_max_cost', 50)         # 접근점 비용 상한 (99 = 로봇이 벽에 닿음). 없으면 98 까지 완화
         p('approach_tries', 3)             # 첫 접근점 후보 수 (nav_failed 마다 다음)
+        # 12/22: 제자리 회전 반경 (footprint 뒤 모서리 0.306 + 여유). 목표가 벽에 이보다 가까우면 같은 방 안 turn_shift_max 이내로 옮김
+        p('turn_clear_radius', 0.33)
+        p('turn_shift_max', 0.30)
         p('search_dist', 1.0)              # 사람이 안 보이면: 좌표 반경 이 거리 접근점
         p('search_points', 2)              #   … 이만큼
         p('look_sec', 4.0)                 # 한 자리에서 사람을 찾는 시간
@@ -331,6 +335,8 @@ class RobotNode(Node):
                                  first_wait_sec=g('photo_first_wait_sec'), spot_wait_sec=g('photo_spot_wait_sec'),
                                  dists=tuple(g('photo_dists')))
         self.approach_max_cost = g('approach_max_cost')
+        self.turn_clear_radius = float(g('turn_clear_radius'))
+        self.turn_shift_max = float(g('turn_shift_max'))
         self.arena_people_only = bool(g('arena_people_only'))
         self._outside_log = 0.0
         self.flow = None                 # EmergencyFlow (응급 중)
@@ -364,6 +370,7 @@ class RobotNode(Node):
         self._vlm_lock = threading.Lock()
         self._vlm_frame = None            # (msg, monotonic) — 최신 카메라 프레임 1장 (디코딩은 물을 때만)
         self._bed_vlm = None              # 침대 자리 VLM 확인 {'eid', 'state': pending/done, 'ans'} (12/22)
+        self._vlm_photo = None            # VLM 으로 확인한 화면 (YOLO 사진 후보가 없을 때 사진으로 올림)
         self.vlm_status_pub = self.create_publisher(String, '/tb3/vlm_status', 10)   # 시연 녹화 화면 표시용 (demo_rec.py)
         self._vlm_result = None           # 스레드가 넣는 (finding, view, reason, answer, error)
         # 후보만 보이는 자세 미확정에서 멈추기는 VLM 이 켜졌을 때만 (꺼지면 규칙만과 완전히 같음)
@@ -660,6 +667,10 @@ class RobotNode(Node):
                 try:
                     img = self._decode_bgr(msg)
                     b['ans'] = self.vlm.ask(img)
+                    if img is not None:      # VLM 으로만 확인하면 YOLO 사진 후보가 없음 → 이 화면을 사진으로 (12/22)
+                        ok_j, buf = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                        if ok_j:
+                            b['jpeg'], b['size'] = buf.tobytes(), [int(img.shape[1]), int(img.shape[0])]
                     if self.vlm_save_dir and img is not None:
                         os.makedirs(self.vlm_save_dir, exist_ok=True)
                         a = b['ans']
@@ -690,6 +701,9 @@ class RobotNode(Node):
         acts = [('stop',)]
         surface = 'furniture'     # 침대 쪽을 보고 물은 것. 이 각도(카메라 10cm)에선 VLM 이 침대 블록과 바닥을 못 가림 (12/22: floor 라 답함)
         self.get_logger().warning(f'[응급 {self.event_id}] YOLO 는 못 봤지만 VLM 이 침대 위 누운 사람 확인 → {self._fmt(pos)}')
+        if b.get('jpeg'):
+            self._vlm_photo = {'eid': self.event_id, 'jpeg': b['jpeg'], 'image_size': b['size'], 'conf': 0.0, 'bbox': None,
+                               'face_ok': False, 'detected': True, 'vlm': True, 'stamp': round(b['t0'], 3)}
         return acts + f._found({'detected': True, 'posture': 'lying', 'activity': 'unknown'}, surface, pos, [])
 
     def _vlm_collect(self):
@@ -780,6 +794,13 @@ class RobotNode(Node):
             while len(d) > 20:
                 d.pop(next(iter(d)))
 
+    def _photo_frame(self):
+        """사진 후보: YOLO 확정 검출 프레임, 없으면 이번 응급에서 VLM 으로 확인한 화면 (12/22)."""
+        fr = self._capture_frame()
+        if fr is None and self._vlm_photo is not None and self._vlm_photo['eid'] == self.event_id:
+            fr = self._vlm_photo
+        return fr
+
     def _capture_frame(self, max_age=1.0):
         c = self._cap_latest
         if c is None or time.monotonic() - c['mono'] > max_age:
@@ -812,6 +833,8 @@ class RobotNode(Node):
         at = None if gr is None or gr[2] is None else self.rooms.room_of(gr[2][0], gr[2][1])
         if gr is not None and (gr[1] or at is not None) and (room is None or at == room):
             return o
+        if gr is not None and gr[2] is None and self._bed_in_view(o, pose, room):
+            return o        # 12/22 시뮬: 침대 위 사람은 박스 아래점이 수평선 위라 바닥 위치가 없음 → 그 방향에 침대가 있으면 방 안 사람
         now = time.monotonic()
         if now - self._outside_log > 3.0:
             self._outside_log = now
@@ -820,6 +843,25 @@ class RobotNode(Node):
                                    + (f'{room} 밖 사람으로 보고 무시' if room else '아레나 밖 사람으로 보고 무시'))
         return dict(o, detected=False, confidence=0.0, frame_conf=None, frame_box=None, box=None,
                     lying_confirmed=False, posture='unknown')
+
+    def _bed_in_view(self, o, pose, room=None, max_dist=2.5, tol=math.radians(20)):
+        """사람 박스 방향(±tol) 으로 max_dist 안에 누워도 되는 구역(침대)이 있나. room 을 주면 그 방 안 구역만."""
+        if pose is None:
+            return False
+        bearing = self._person_bearing(o)
+        if bearing is None:
+            return False
+        head = pose[2] + bearing
+        for poly in self.rooms.lying_zones.values():
+            cx, cy = sum(p[0] for p in poly) / len(poly), sum(p[1] for p in poly) / len(poly)
+            if room is not None and self.rooms.room_of(cx, cy) != room:
+                continue
+            d = math.hypot(cx - pose[0], cy - pose[1])
+            diff = abs(math.atan2(math.sin(math.atan2(cy - pose[1], cx - pose[0]) - head),
+                                  math.cos(math.atan2(cy - pose[1], cx - pose[0]) - head)))
+            if d <= max_dist and diff <= tol:
+                return True
+        return False
 
     def _ground(self, o, pose):
         """관찰의 사람 박스 → (surface, zone, (x, y), 박스 아래 잘림) 또는 None(박스 없음). 바닥 투영 (geometry.py)."""
@@ -1306,7 +1348,7 @@ class RobotNode(Node):
         o = self._arena_obs(self._fresh_obs(), pose)
         before = (self.med.phase, self.med.state)
         acts = self.med.step(now, nav_state=self.nav.state, obs=o, pose=pose, pick=self._pick,
-                             front=self._front(), bearing=self._person_bearing(o))
+                             front=self._front(), bearing=self._person_bearing(o), person_dist=self._person_dist(o, pose))
         if (self.med.phase, self.med.state) != before:
             self.get_logger().info(f'[복약 {self.med.command_id}] {before[0]}/{before[1]} → '
                                    f'{self.med.phase}/{self.med.state}')
@@ -1314,6 +1356,15 @@ class RobotNode(Node):
         if self._med_active() and not self.med.spun and (self.med.phase == 'looking' or (self.med.phase == 'waiting' and self.med.move_from is None)) \
                 and not self._med_spinning:   # 사람에 붙은 뒤(다가감)엔 제자리 회전 안 함 (모서리가 사람을 침)
             self._face_point(self.med.target, pose)          # 정차 중 시뮬 드리프트로 시야가 벗어나는 것 방지
+
+    def _person_dist(self, o, pose):
+        """카메라 바닥 투영으로 잰 사람(발) 까지 거리, 라이다 기준 (m). 바닥점이 없으면 None."""
+        if not o or pose is None:
+            return None
+        gr = self._ground(o, pose)
+        if gr is None or gr[2] is None:
+            return None
+        return math.hypot(gr[2][0] - pose[0], gr[2][1] - pose[1]) + 0.064   # 라이다(base_scan)는 몸 중심보다 6.4cm 뒤 (waffle)
 
     def _person_bearing(self, o):
         """관찰의 사람 박스 가운데 방향 (rad, 왼쪽 +). 박스가 없으면 None. 화면 가로 = camera_hfov 로 선형 근사."""
@@ -1330,8 +1381,9 @@ class RobotNode(Node):
             kind = a[0]
             if kind == 'go_to':
                 self._med_spinning = False
-                self.get_logger().info(f'[복약 {cid}] 이동 ({a[1]:.2f}, {a[2]:.2f})')
-                self.nav.go_to((a[1], a[2]), yaw=a[3])
+                gx, gy = self._safe_goal(a[1], a[2], f'복약 {cid}')
+                self.get_logger().info(f'[복약 {cid}] 이동 ({gx:.2f}, {gy:.2f})')
+                self.nav.go_to((gx, gy), yaw=a[3])
             elif kind == 'spin':
                 if not self._med_spinning:
                     self.get_logger().info(f'[복약 {cid}] 정면에 사람 안 보임 → 제자리 360° 탐색')
@@ -1565,6 +1617,7 @@ class RobotNode(Node):
             self._vlm_ask_after_approach(f, approached)
             return
         x, y, yaw = self._repo_goals.pop(0)
+        x, y = self._safe_goal(x, y, '경로 B')
         self.get_logger().info(f'[경로 B] 다시 보기: ({x:.2f}, {y:.2f}) 에서 사람 {self._fmt(f.position)} 쪽 바라봄')
         self.nav.go_to((x, y), yaw=yaw)
 
@@ -1592,7 +1645,24 @@ class RobotNode(Node):
             return False
         if self._straddles((x, y)):                  # 문 통로에 걸친 자리 (12/14: 경로 A 접근점도 '벽에 낀' 연출 방지)
             return False
+        if not turn_clear(self._costmap, x, y, self.turn_clear_radius):   # 12/22: 거기서 돌면 뒤 모서리가 벽을 긁음
+            return False
         return self.rooms.in_lying_zone(x, y, margin=m) is None
+
+    def _safe_goal(self, x, y, tag):
+        """제자리 회전해도 벽에 안 닿는 목표로 (12/22). 이미 안전하면 그대로, 아니면 같은 방 안 turn_shift_max 이내 가장 가까운 점.
+        도킹(독 앞)은 일부러 벽에 붙는 동작이라 쓰지 않는다."""
+        room = self.rooms.room_of(x, y)
+        ok = None if room is None else (lambda a, b: self.rooms.room_of(a, b) == room)
+        p = nearest_turn_clear(self._costmap, x, y, self.turn_clear_radius, self.turn_shift_max, ok_fn=ok)
+        if p is None:
+            self.get_logger().warning(f'[{tag}] 목표 ({x:.2f}, {y:.2f}) 둘레 {self.turn_clear_radius:.2f}m 에 벽 '
+                                      f'— {self.turn_shift_max:.2f}m 안에 안전한 자리 없어 그대로')
+            return x, y
+        if (p[0], p[1]) != (x, y):
+            self.get_logger().info(f'[{tag}] 목표 ({x:.2f}, {y:.2f}) 는 돌 때 벽에 닿음 → ({p[0]:.2f}, {p[1]:.2f}) 로 옮김 '
+                                   f'({math.hypot(p[0] - x, p[1] - y) * 100:.0f}cm)')
+        return p
 
     @staticmethod
     def _fmt(p):
@@ -1751,7 +1821,7 @@ class RobotNode(Node):
             self._save_incident()
         self._run_actions(acts, pose)
         if self.photo is not None:
-            self._run_actions(self.photo.step(now, nav_state=self.nav.state, frame=self._capture_frame(),
+            self._run_actions(self.photo.step(now, nav_state=self.nav.state, frame=self._photo_frame(),
                                               pick_at=self._pick_at, pose=pose, severity=self.severity), pose)
         if self.flow.phase == 'found' and not self._spinning:
             self._face_point(self.flow.person_pos, pose)     # 사람을 화면 가운데에 (영상·사진)
@@ -1830,8 +1900,9 @@ class RobotNode(Node):
             kind = a[0]
             if kind == 'go_to':
                 self._spinning = False
-                self.get_logger().info(f'[응급 {self.event_id}] 이동 ({a[1]:.2f}, {a[2]:.2f})')
-                self.nav.go_to((a[1], a[2]), yaw=a[3])
+                gx, gy = self._safe_goal(a[1], a[2], f'응급 {self.event_id}')
+                self.get_logger().info(f'[응급 {self.event_id}] 이동 ({gx:.2f}, {gy:.2f})')
+                self.nav.go_to((gx, gy), yaw=a[3])
             elif kind == 'spin':
                 if not self._spinning:
                     sw = abs(math.degrees(self.flow.spin_goal)) if self.flow is not None else 360
@@ -1919,12 +1990,13 @@ class RobotNode(Node):
                 'pose': None if pose is None else
                 {'x': round(pose[0], 3), 'y': round(pose[1], 3), 'yaw': round(pose[2], 3)},
                 'room': self.rooms.room_of(pose[0], pose[1]) if pose else None,
-                'detection': {'detected': bool(fr.get('detected')), 'confidence': fr.get('conf'),
+                'detection': {'detected': bool(fr.get('detected')), 'confidence': None if fr.get('vlm') else fr.get('conf'),
                               'bbox': self._cap_bbox(fr)}}
         self.uploader.enqueue(meta, fr['jpeg'], self.start_mid)
         self._save_incident()
         self.get_logger().info(f'[응급 {self.event_id}] 사진 seq={self.capture_seq} 대기열 '
-                               f'(conf {fr.get("conf")}, 얼굴 {"O" if fr.get("face_ok") else "X"})')
+                               + ('(VLM 확인 화면)' if fr.get('vlm') else
+                                  f'(conf {fr.get("conf")}, 얼굴 {"O" if fr.get("face_ok") else "X"})'))
 
     def _command_guard(self, command):
         if self.mode == 'emergency' and command != 'end_emergency':
