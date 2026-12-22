@@ -106,10 +106,11 @@ public class MedicationJob {
     }
 
     /**
-     * job-event 반영. 첫 이벤트가 곧 수신 확인이다(SCHEDULED → PREPARING).
-     * 끝난 작업(PREPARED/FAILED)은 바꾸지 않는다. @return 상태가 바뀌었으면 true
+     * job-event 반영(12/22 명세). 첫 이벤트가 곧 수신 확인이다(SCHEDULED → PREPARING).
+     * failed / aborted 는 그 이벤트 하나로 작업이 끝난다(FAILED, error = 오류 코드). done/completed 면 PREPARED.
+     * 끝난 작업은 바꾸지 않는다. @return 상태나 단계가 바뀌었으면 true
      */
-    public boolean applyEvent(String step, String eventStatus, String eventError, LocalDateTime now) {
+    public boolean applyEvent(String step, String eventStatus, String errorCode, LocalDateTime now) {
         if (status.isFinished()) {
             return false;
         }
@@ -120,11 +121,15 @@ public class MedicationJob {
             startedAt = now;
         }
         lastStep = step;
-        if ("failed".equals(eventStatus)) {
+        if ("failed".equals(eventStatus) || "aborted".equals(eventStatus)) {
             status = MedicationJobStatus.FAILED;
-            error = eventError == null ? step + "_failed" : eventError;
+            if (errorCode != null && !errorCode.isBlank()) {
+                error = errorCode;
+            } else {
+                error = "aborted".equals(eventStatus) ? "aborted" : step + "_failed";
+            }
             finishedAt = now;
-        } else if ("done".equals(step) && "succeeded".equals(eventStatus)) {
+        } else if ("done".equals(step) && "completed".equals(eventStatus)) {
             status = MedicationJobStatus.PREPARED;
             finishedAt = now;
         }
@@ -135,6 +140,13 @@ public class MedicationJob {
     public void expire(LocalDateTime now) {
         status = MedicationJobStatus.FAILED;
         error = "not_started";
+        finishedAt = now;
+    }
+
+    /** 제어기가 시작하기 전에 담당자가 중단한 작업 */
+    public void abortBeforeStart(LocalDateTime now) {
+        status = MedicationJobStatus.FAILED;
+        error = "aborted";
         finishedAt = now;
     }
 }

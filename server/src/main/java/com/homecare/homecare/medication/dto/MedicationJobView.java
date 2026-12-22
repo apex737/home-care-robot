@@ -27,6 +27,7 @@ public record MedicationJobView(
         Instant dispatchedAt,
         Instant startedAt,
         Instant finishedAt,
+        boolean abortRequested,
         List<EventView> events) {
 
     public record EventView(int eventSeq, String step, String status, String error, @JsonRawValue String detail,
@@ -38,13 +39,13 @@ public record MedicationJobView(
         }
     }
 
-    public static MedicationJobView from(MedicationJob j, List<MedicationJobEvent> events) {
+    public static MedicationJobView from(MedicationJob j, List<MedicationJobEvent> events, boolean abortRequested) {
         return new MedicationJobView(
                 j.getId(), JobIds.format(j.getId()), j.getDeviceId(), j.getScheduleId(), j.getRunKey(),
                 j.getMedicationId(), j.getQuantity(), j.getStorageSlot(), j.getDestination(),
                 j.getStatus().name().toLowerCase(), j.getLastStep(), j.getError(),
                 Times.toInstant(j.getScheduledAt()), Times.toInstant(j.getDispatchedAt()),
-                Times.toInstant(j.getStartedAt()), Times.toInstant(j.getFinishedAt()),
+                Times.toInstant(j.getStartedAt()), Times.toInstant(j.getFinishedAt()), abortRequested,
                 events.stream().map(EventView::from).toList());
     }
 }

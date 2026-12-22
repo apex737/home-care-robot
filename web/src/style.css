@@ -218,3 +218,11 @@ input { font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-r
 }
 .video-empty strong { color: #fff; font-size: 15px; }
 .video-empty span { font-size: 13px; }
+
+/* 약품 제어기 12/22 명세 상태 */
+.badge.mstate.running { background: #e6eefc; color: var(--info); }
+.badge.mstate.waiting_robot { background: #fdf3e1; color: var(--warn); }
+.pipeline li.waiting { border-color: var(--warn); background: #fdf3e1; animation: pulse 1.2s infinite; }
+.pipeline li.failed span { color: var(--danger); }
+button.abort { margin-left: auto; color: var(--danger); border-color: var(--danger); font-weight: 600; padding: 4px 12px; font-size: 13px; }
+button.abort:hover:not(:disabled) { background: #fdecea; }

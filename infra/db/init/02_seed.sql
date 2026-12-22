@@ -15,5 +15,5 @@ INSERT INTO devices (device_id, device_type, name, token_hash) VALUES
 INSERT INTO medication_schedules
     (device_id, medication_id, medication_name, quantity, storage_slot, destination, dose_time, days_of_week, enabled)
 VALUES
-    ('med-01', 'MED_A', '모형 약 A(빨강)', 1, 'A1', 'morning_tray', '08:00:00', NULL, 1),
-    ('med-01', 'MED_B', '모형 약 B(파랑)', 1, 'B1', 'evening_tray', '18:00:00', NULL, 1);
+    ('med-01', 'MED_A', '모형 약 A(빨강)', 1, 'A1', 'robot_basket', '08:00:00', NULL, 1),
+    ('med-01', 'MED_B', '모형 약 B(노랑)', 1, 'A2', 'robot_basket', '18:00:00', NULL, 1);

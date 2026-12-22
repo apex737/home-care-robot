@@ -83,4 +83,13 @@ public class MedicationWebController {
     public MedicationJobView createJob(@Valid @RequestBody ManualJobRequest req) {
         return medicationService.createManualJob(req.scheduleId());
     }
+
+    /**
+     * 작업 중단: POST /api/web/medication/jobs/{id}/abort (id 는 숫자, med-job-003 이면 3).
+     * 제어기에 전달 전이면 바로 닫고, 전달 후면 heartbeat 의 abort_job_id 로 알린다. 끝난 작업은 409.
+     */
+    @PostMapping("/jobs/{id}/abort")
+    public MedicationJobView abortJob(@PathVariable Long id) {
+        return medicationService.requestAbort(id);
+    }
 }

@@ -1,5 +1,15 @@
 # 약품 작업 제어기
 
+> **12/22 변경:** 실제 제어기는 「약품 제어기 ↔ 서버 연동 명세」(12/22)를 따르는 팀 제어기 코드를 쓴다.
+> 서버도 그 명세에 맞췄으므로, 이 폴더의 `med_controller.py`·`drivers/`(옛 프로토콜, Dobot → 컨베이어 → SO-ARM 순서)는 **서버와 맞지 않는다**.
+> 하드웨어 없이 서버·관제 화면을 시험할 때는 `sim_controller.py`를 쓴다.
+>
+> ```bash
+> python3 sim_controller.py --server http://localhost:8080 --speed 5
+> # 키보드: fail conveyor_timeout | fail wrong_medication | fail robot_not_ready ... / reset / status / q
+> ```
+
+
 서버에서 준비 작업을 받아 **Dobot 집기 → 컨베이어 이송 → D435i 도착 확인 → SO-ARM 적재**를 실행하고 단계마다 보고한다.
 완료(prepared)되면 서버가 터틀봇에 `medication_reminder` 명령을 만들어 복약 알림.
 

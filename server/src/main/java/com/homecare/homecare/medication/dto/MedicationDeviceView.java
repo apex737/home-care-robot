@@ -9,7 +9,6 @@ public record MedicationDeviceView(
         String connectionState,
         String state,
         String currentJobId,
-        String adapter,
         Map<String, String> devices,
         Instant receivedAt) {
 }

@@ -72,6 +72,8 @@ export const COMMAND_ERROR = {
   no_med_spot: '할머니 자리 설정 없음',
   unsupported_command: '로봇이 모르는 명령',
   expired: '유효시간 지남',
+  no_rooms_to_check: '둘러볼 방 설정 없음',
+  internal_error: '로봇 내부 오류',
 }
 
 export const SURFACE = { floor: '바닥', furniture: '가구 위', unknown: '알 수 없음' }
@@ -89,16 +91,35 @@ export const COMMAND = {
 
 export const MED_JOB_STATUS = { scheduled: '대기', preparing: '준비 중', prepared: '준비 완료', failed: '실패' }
 
-export const MED_STATE = { idle: '대기', busy: '작업 중', error: '오류', estop: '비상정지' }
+// 약품 제어기 heartbeat state (12/22 명세)
+export const MED_STATE = { idle: '대기', running: '작업 중', waiting_robot: '터틀봇 적재 대기', error: '오류 · 사람 확인 필요' }
 
+// 약 1개마다 이 순서 (12/22 명세)
 export const MED_STEPS = [
-  { step: 'picking', name: 'Dobot', action: '약 집기' },
-  { step: 'conveying', name: '컨베이어', action: '이송' },
-  { step: 'arrived', name: 'D435i', action: '도착 확인' },
-  { step: 'placing', name: 'SO-ARM', action: '분류함 적재' },
+  { step: 'picking', name: 'SO-ARM', action: '약 집어 컨베이어에' },
+  { step: 'conveying', name: '컨베이어', action: '끝단까지 이송' },
+  { step: 'arrived', name: 'D435i', action: '도착·약 종류 확인' },
+  { step: 'placing', name: 'Dobot', action: '터틀봇 바구니에' },
 ]
 
-export const DEVICE_NAME = { dobot: 'Dobot', conveyor: '컨베이어', so_arm: 'SO-ARM', camera: 'D435i' }
+export const DEVICE_NAME = { soarm: 'SO-ARM', conveyor: '컨베이어', camera: 'D435i', dobot: 'Dobot' }
+
+// job-events error.code → 뜻 · 약 위치 (12/22 명세 오류 코드표)
+export const MED_ERROR = {
+  invalid_job: '작업 형식 오류 · 약은 움직이지 않음',
+  soarm_grasp_failed: 'SO-ARM 이 블록을 못 찾거나 못 잡음(3회) · 약은 제자리',
+  soarm_error: 'SO-ARM 오류·시간 초과 · 약은 제자리 또는 SO-ARM 손',
+  conveyor_error: '컨베이어 오류 또는 끝단에 다른 물건 · 약은 컨베이어 위',
+  conveyor_timeout: '15초 안에 끝단 도착 안 보임 · 약은 컨베이어 위',
+  arrival_not_detected: '끝단에 약이 안 보임 · 위치 확인 필요',
+  wrong_medication: '카메라가 본 약이 다름 · 약은 컨베이어 끝단',
+  robot_not_ready: '120초 안에 터틀봇이 HOME 에 없음 · 약은 끝단 또는 Dobot 흡착 상태',
+  dobot_grasp_failed: 'Dobot 이 집은 뒤에도 끝단에 약이 보임 · 약은 컨베이어 끝단',
+  dobot_error: 'Dobot 통신·알람·동작 오류 · 위치 확인 필요',
+  aborted: '중단 요청으로 멈춤 · 마지막 단계가 끝난 곳',
+  controller_stopped: '제어기 프로그램 종료 · 마지막 단계가 끝난 곳',
+  not_started: '제어기가 15분 안에 시작하지 않음',
+}
 
 export const EVIDENCE_KEY = { posture: '자세', surface: '바닥', activity: '움직임', voice_response: '음성 응답' }
 

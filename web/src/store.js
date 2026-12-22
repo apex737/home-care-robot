@@ -1,6 +1,6 @@
 import { reactive } from 'vue'
 import { api } from './api'
-import { COMMAND, COMMAND_ERROR, CONNECTION, DELIVERY, label } from './labels'
+import { COMMAND, COMMAND_ERROR, CONNECTION, DELIVERY, MED_ERROR, label } from './labels'
 
 /** 화면 전체가 쓰는 상태 하나. 컴포넌트는 이걸 읽고, 바꾸는 건 아래 함수로만 한다. */
 export const state = reactive({
@@ -58,6 +58,15 @@ export async function runMedicationNow(scheduleId) {
   try {
     const j = await api.runMedicationNow(scheduleId)
     toast(`약품 작업 생성 ${j.job_id} — 제어기 대기`)
+  } catch (e) {
+    toast(e.message, 'error')
+  }
+}
+
+export async function abortMedicationJob(id) {
+  try {
+    const j = await api.abortMedicationJob(id)
+    toast(j.status === 'failed' ? `약품 작업 ${j.job_id} 중단됨` : `약품 작업 ${j.job_id} 중단 요청 — 지금 동작을 마치고 멈춥니다`, 'warn')
   } catch (e) {
     toast(e.message, 'error')
   }
@@ -214,9 +223,14 @@ function openSse() {
   on('medication_job', (j) => {
     const jobs = state.medication.jobs
     const i = jobs.findIndex((x) => x.id === j.id)
+    const before = i >= 0 ? jobs[i] : null
     if (i >= 0) jobs[i] = j
     else jobs.unshift(j)
     if (jobs.length > 20) jobs.length = 20
+    if (before && before.status !== j.status) {
+      if (j.status === 'failed') toast(`약품 작업 실패 ${j.job_id}: ${label(MED_ERROR, j.error)}`, 'error')
+      if (j.status === 'prepared') toast(`약품 적재 완료 ${j.job_id} — 터틀봇 배달 시작`, 'ok')
+    }
   })
 
   on('command_result', (r) => {
