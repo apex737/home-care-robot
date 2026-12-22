@@ -1173,6 +1173,7 @@ def run(name):
     if name == "check":
         check()
         return
+    Robolink.NODELAY = True  # 리눅스에서 API 호출마다 생기는 40ms 지연 방지
     RDK = Robolink()
     if name == "build":
         build(RDK)

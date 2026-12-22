@@ -22,6 +22,8 @@ figure_3d/runs/
 .env
 .env.*
 !.env.example
+# RoboDK 라이선스 파일 (키가 들어 있음)
+*.rdklic
 
 # ---- 큰 파일 (GitHub 100MB 제한, 팀 공유는 드라이브로) ----
 *.mp4
