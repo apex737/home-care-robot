@@ -14,6 +14,8 @@
 | `bashrc_snippet.sh` | `~/.bashrc` 끝에 붙여 넣기 | ROS 환경, 빌드 함수 `cb`, 서버 토큰, `killgz` |
 | `SHA256SUMS.txt` | — | 옮긴 뒤 파일이 깨지지 않았는지 확인용 |
 
+> 모델(`*.pt`)과 실행 파일(`ffmpeg`, `mediamtx`)은 git 에 올리지 않는다 (ffmpeg 가 GitHub 파일 한도 100MB 를 넘음). 저장소만 받으면 이 파일들이 없으니, 묶음 zip 으로 따로 받는다.
+
 ## 설치 순서
 
 ```bash

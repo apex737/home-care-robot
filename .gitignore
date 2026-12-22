@@ -68,3 +68,7 @@ desktop.ini
 
 # ---- 중복 문서 (내용은 step/demo_scenario.md 로 합침) ----
 step/demo.md
+
+# ---- 시연 PC 묶음의 실행 파일 (GitHub 100MB 한도 초과, 묶음 zip 으로만 전달) ----
+tb3_demo_pc_files/tb3_tools/ffmpeg
+tb3_demo_pc_files/tb3_tools/mediamtx
