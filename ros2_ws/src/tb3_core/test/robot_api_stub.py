@@ -1,39 +1,15 @@
-#!/usr/bin/env python3
-"""관제 서버 Mock (표준 라이브러리만 사용, 설치 불필요).
+"""로봇 통신 단위 시험용 서버 대역 (표준 라이브러리만). 시험 안에서만 띄운다. 실제 관제 서버는 homecare_system/server.
 
-실제 Spring 서버가 준비되기 전까지 로봇 쪽 HTTP 클라이언트를 시험한다. 기준: ref/02 인터페이스 정의표.
-
-    python3 mock_server/mock_server.py                    # 0.0.0.0:8080, 토큰 dev-token
-    python3 mock_server/mock_server.py --port 8080 --token dev-token --log /tmp/hb.jsonl
-
-로봇 API
-  POST /api/robot/heartbeat   필드 검사, boot_id 별 seq 누락·역전 집계, 응답으로 명령 전달·ACK
-  POST /api/robot/events      필드 검사(400), 같은 message_id 재전송은 같은 성공 응답, 다른 내용이면 409
-  POST /api/robot/captures    multipart(meta JSON 문자열 + image JPEG) 검사. 모르는 event_id 는 422 (이벤트보다 먼저 온 사진),
-                              --capture-dir 를 주면 사진·meta 저장
-시험용 API (curl 로 사용)
-  POST /mock/command   {"command":"simulate_mmwave","parameters":{"x":1.2,"y":0.3},"ttl":60}
-                       → 다음 heartbeat 응답에 실음. 결과(command_result)를 받을 때까지 계속 실고, 받으면 ack_command_id
-                       {"command":"end_emergency","event_id":"current"} → 진행 중인 사고 event_id 로 채움
-  GET  /mock/events    받은 이벤트 목록 (+ 명령 전달 → emergency_started 수신까지 걸린 시간)
-  GET  /mock/captures  받은 사진 meta 목록 (+ JPEG 크기, emergency_started 수신부터 걸린 시간)
-  GET  /mock/status    수신 통계 (seq 누락, 주기, 마지막 heartbeat, 명령 상태, 중복 수신 수, 장애 주입 상태)
-  POST /mock/fault     장애 주입 (Step 7 끊김 시험). {"mode":"refuse","sec":30,"paths":["events","captures","heartbeat"]}
-                       refuse   = 응답 없이 연결 끊음 (서버 꺼짐·와이파이 끊김 흉내, 클라이언트는 연결 오류)
-                       503      = 503 응답 (서버 과부하·배포 중)
-                       timeout  = 6초 동안 응답 안 함 (클라이언트 timeout)
-                       ack_lost = 처리(저장)는 하고 응답만 버림 (ACK 가 오다 끊김 → 로봇이 재전송 → 중복 저장 안 하는지)
-                       none     = 해제. sec 가 지나면 저절로 해제. paths 생략 시 /api/robot/* 전부
-  --state-file F       받은 이벤트·사진 기록을 파일에 저장, 다시 켜면 이어서 (서버 재시작 뒤 중복 판정 유지)
-
-서버 판정 흉내: 마지막 수신 후 10초 '연결 확인 중', 30초 '응답 없음' 을 상태 변화 때 한 번씩 출력.
+로봇 API 3개(heartbeat·events·captures)를 받아 필드를 검사하고 메모리에 적는다. DB·자바 없이 장애(끊김·ACK 유실·재시작)를
+빠르게 재현하려고 남겨 두었다. 실제 서버와 맞는지는 tools/server/contract_test.py 가 확인한다.
+  add_command()  명령 등록 → 다음 heartbeat 응답에 실음
+  set_fault()    refuse(응답 없이 끊음) | 503 | timeout(6초) | ack_lost(처리하고 응답만 버림) | none
+  status()       수신 통계, S 에 받은 기록. ARGS.state_file 을 주면 기록을 파일로 이어 감 (서버 재시작 시험)
 """
-import argparse
 import json
 import os
 import re
 import struct
-import statistics
 from email.parser import BytesParser
 from email.policy import HTTP
 import threading
@@ -57,7 +33,6 @@ def now():
 class State:
     def __init__(self):
         self.lock = threading.Lock()
-        self.wake_runs = {}
         self.boots = {}          # boot_id → {first_seq, last_seq, count, gaps, out_of_order, ...}
         self.last_rx = None      # 마지막 heartbeat 수신 monotonic
         self.intervals = []      # 연속 수신 간격(초), 같은 boot_id 안에서
@@ -390,52 +365,6 @@ def handle_heartbeat(b):
     return resp
 
 
-def replay_wake(req):
-    """한 회차의 가상 아침을 재생한다. 명령 만료에는 실제 서버 시계를 쓴다."""
-    def minute(value):
-        if not isinstance(value, str) or not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', value):
-            raise ValueError('expected HH:MM')
-        return int(value[:2]) * 60 + int(value[3:])
-
-    def clock(m):
-        return f'{m // 60:02d}:{m % 60:02d}'
-
-    if not isinstance(req, dict) or not isinstance(req.get('run_id'), str) or not req['run_id'].strip():
-        raise ValueError('run_id required')
-    history = req['first_activity']
-    if not isinstance(history, list) or len(history) != 14:
-        raise ValueError('expected 14 morning activity times')
-    samples = [minute(t) for t in history]
-    if max(samples) >= 720:
-        raise ValueError('morning times only')
-    avg, std = statistics.mean(samples), statistics.pstdev(samples)
-    limit = avg + max(60, 3 * std)
-    if not isinstance(req['timeline'], list):
-        raise ValueError('timeline must be a list')
-    times = [minute(t) for t in req['timeline']]
-    if not times or times != sorted(set(times)) or times[-1] >= 720:
-        raise ValueError('expected increasing morning timeline')
-    wake = minute(req['today_first_activity']) if req['today_first_activity'] is not None else None
-    if wake is not None and wake >= 720:
-        raise ValueError('morning times only')
-    frames = []
-    for t in times:
-        state = 'awake' if wake is not None and wake <= t else 'delayed' if t > limit else 'waiting'
-        frames.append(dict(time=clock(t), state=state, delay_min=round(t - avg)))
-        if state != 'waiting':
-            break
-    result = dict(mean=clock(round(avg)), std_min=round(std, 2), threshold_min=round(limit, 2),
-                  first_eligible=clock(int(limit) + 1) if limit < 719 else None,
-                  frames=frames, command_id=None)
-    if state == 'delayed':
-        with S.lock:
-            key = req['run_id']
-            if key not in S.wake_runs:
-                S.wake_runs[key] = add_command_locked({'command': 'check_resident', 'ttl': 30})['command_id']
-            result['command_id'] = S.wake_runs[key]
-    return result
-
-
 def add_command(req):
     with S.lock:
         return add_command_locked(req)
@@ -470,7 +399,6 @@ def status():
                 'p99': round(iv[min(len(iv) - 1, int(len(iv) * 0.99))], 3), 'max': round(iv[-1], 3)},
             'last_heartbeat': S.last_hb,
             'commands': S.commands,
-            'wake_runs': S.wake_runs,
             'events': S.events, 'captures': S.captures, 'current_event': S.current_event,
             'duplicates': S.duplicates,
             'fault': {'mode': S.fault['mode'], 'paths': S.fault['paths'],
@@ -505,30 +433,8 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get('Content-Length') or 0)
         return self.rfile.read(n) if n else b''
 
-    def do_GET(self):
-        if self.path == '/mock/status':
-            return self._send(200, status())
-        if self.path == '/mock/events':
-            with S.lock:
-                return self._send(200, list(S.event_log))
-        if self.path == '/mock/captures':
-            with S.lock:
-                return self._send(200, list(S.capture_log))
-        self._send(404, {'error': 'not found'})
-
     def do_POST(self):
         raw = self._body()
-        if self.path in ('/mock/command', '/mock/wake'):
-            try:
-                action = replay_wake if self.path == '/mock/wake' else add_command
-                return self._send(200, action(json.loads(raw)))
-            except (ValueError, KeyError, TypeError) as e:
-                return self._send(400, {'error': str(e)})
-        if self.path == '/mock/fault':
-            try:
-                return self._send(200, set_fault(json.loads(raw or b'{}')))
-            except ValueError as e:
-                return self._send(400, {'error': str(e)})
         if not self.path.startswith('/api/'):
             return self._send(404, {'error': 'not found'})
         fault = active_fault(self.path)
@@ -574,43 +480,3 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/robot/captures':
             return self._send(*handle_capture(self.headers.get('Content-Type'), raw))
         self._send(404, {'error': 'not found'})
-
-
-def watchdog():
-    """서버 판정 흉내: 10초 미수신 '연결 확인 중', 30초 '응답 없음'."""
-    while True:
-        time.sleep(0.5)
-        with S.lock:
-            if S.last_rx is None:
-                continue
-            gap = time.monotonic() - S.last_rx
-            new = 'lost' if gap >= 30 else 'checking' if gap >= 10 else S.link
-            if new != S.link:
-                S.link = new
-                log({'checking': '⚠ 10초 미수신 → 연결 확인 중', 'lost': '✖ 30초 미수신 → 응답 없음'}[new])
-
-
-def main():
-    global ARGS
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--host', default='0.0.0.0')
-    ap.add_argument('--port', type=int, default=8080)
-    ap.add_argument('--token', default='dev-token')
-    ap.add_argument('--log', default=None, help='받은 heartbeat 를 JSONL 로 저장')
-    ap.add_argument('--quiet', type=int, default=10, help='heartbeat N개마다 한 줄 (0=전부). 이상·명령은 항상 출력')
-    ap.add_argument('--delay', type=float, default=0.0, help='응답 지연(초), 느린 서버 흉내')
-    ap.add_argument('--capture-dir', default=None, help='받은 사진·meta 저장 폴더 (event_id 별)')
-    ap.add_argument('--state-file', default=None, help='받은 이벤트·사진 기록 저장·복원 (서버 재시작 시험)')
-    ARGS = ap.parse_args()
-    load_state(ARGS.state_file)
-    threading.Thread(target=watchdog, daemon=True).start()
-    srv = ThreadingHTTPServer((ARGS.host, ARGS.port), Handler)
-    log(f'Mock 서버 http://{ARGS.host}:{ARGS.port} (token {ARGS.token})')
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
-
-
-if __name__ == '__main__':
-    main()

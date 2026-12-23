@@ -1,5 +1,7 @@
 # Step 3. 순찰 노드 + heartbeat 1~2초 HTTP 전송
 
+> 12/23: 아래의 `mock_server/`·`/mock/*` 는 당시 기록이다. 지금은 실제 관제 서버로 바뀌었다 → [`tools/server/README.md`](../tools/server/README.md)
+
 ## 목표
 방들을 정해진 순서로 계속 도는 순찰 노드와, 로봇 상태를 1~2초마다 서버로 보내는 리포터를 만든다.
 

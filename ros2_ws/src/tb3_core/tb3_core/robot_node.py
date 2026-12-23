@@ -99,7 +99,7 @@ class RobotNode(Node):
         p('map_id', 'home-01')
         p('timezone', 'Asia/Seoul')
         p('server_url', 'http://127.0.0.1:8080')
-        p('token', 'dev-token')               # 환경변수 TB3_SERVER_TOKEN 이 있으면 그쪽 우선
+        p('token', 'dev-tb3-01-token')        # 환경변수 TB3_SERVER_TOKEN 이 있으면 그쪽 우선
         p('heartbeat_period', 1.0)
         p('http_timeout', 1.0)
         p('rooms_file', os.path.join(home, 'maps', 'home-01_rooms.yaml'))

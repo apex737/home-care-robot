@@ -31,8 +31,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location('s5', os.path.join(HERE, '..', 'step5_sim_test.py'))
 s5 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(s5)
-say, post, hb, events, wait, spawn, delete, end_emergency = (
-    s5.say, s5.post, s5.hb, s5.events, s5.wait, s5.spawn, s5.delete, s5.end_emergency)
+say, command, hb, events, wait, spawn, delete, end_emergency = (
+    s5.say, s5.command, s5.hb, s5.events, s5.wait, s5.spawn, s5.delete, s5.end_emergency)
 OUT = os.path.join(s5.S, 'occlusion')
 
 CAM = (-0.85, -0.85, 0.25, 0.4, math.radians(45))      # x, y, z, pitch(아래로 +), yaw
@@ -85,7 +85,7 @@ def robot_trial(tag, x, y):
     n0 = len(events())
     tx, ty = round(x + MMWAVE_ERR[0], 3), round(y + MMWAVE_ERR[1], 3)
     t0 = time.monotonic()
-    post('/mock/command', {'command': 'simulate_mmwave', 'parameters': {'x': tx, 'y': ty}, 'ttl': 30})
+    command('simulate_mmwave', {'x': tx, 'y': ty})
     st = wait(lambda: [e for e in events()[n0:] if e['type'] == 'emergency_started'], 10)
     if not st:
         return {'found': False, 'why': 'emergency_started 없음'}

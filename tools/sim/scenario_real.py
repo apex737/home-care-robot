@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location('s5', os.path.join(HERE, 'step5_sim_test.py'))
 s5 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(s5)
-say, post, hb, events, wait, spawn, delete = s5.say, s5.post, s5.hb, s5.events, s5.wait, s5.spawn, s5.delete
+say, command, hb, events, wait, spawn, delete = s5.say, s5.command, s5.hb, s5.events, s5.wait, s5.spawn, s5.delete
 sys.path.insert(0, os.path.join(HERE, '../../ros2_ws/src/tb3_home'))
 from tb3_home.gen_world_real import BED_XY, BRICK, bricks_model  # noqa: E402
 
@@ -67,7 +67,7 @@ def cooldown():
 
 
 def end_and_dock(eid):
-    post('/mock/command', {'command': 'end_emergency', 'event_id': eid, 'ttl': 30})
+    command('end_emergency', event_id=eid)
     LAST_END[0] = time.monotonic(); t = time.monotonic()
     d = docked(); return bool(d), time.monotonic() - t
 
@@ -75,7 +75,7 @@ def end_and_dock(eid):
 def check_run(tag, fig=None):
     """check_resident → 결과 이벤트까지. 반환 (eid, 결과 이벤트, 걸린 시간)."""
     n0 = len(events()); t0 = time.monotonic()
-    post('/mock/command', {'command': 'check_resident', 'ttl': 30})
+    command('check_resident')
     st = wait(lambda: [e for e in events()[n0:] if e['type'] == 'emergency_started'], 20, step=0.5)
     if not st:
         return None, None, 0
@@ -96,7 +96,7 @@ def scene2():
     if not spawn(*MED):
         return False, '마네킹 실패'
     n0 = len(events()); t0 = time.monotonic()
-    c = post('/mock/command', {'command': 'deliver_medication', 'ttl': 30}); cid = c['command_id']
+    c = command('medication_reminder'); cid = c['command_id']
     deliv = wait(lambda: (h := hb()) and h.get('medication') == {'command_id': cid, 'state': 'delivered'}, 240, step=0.5)
     t1 = time.monotonic() - t0
     gap = None

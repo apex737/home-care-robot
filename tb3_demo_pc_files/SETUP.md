@@ -44,6 +44,7 @@ sudo ufw allow 8889/tcp    # WebRTC 시청 페이지
 sudo ufw allow 8189/udp    # WebRTC 영상 데이터
 
 # 5. robot_demo.yaml 의 SERVER_IP 를 서버 담당이 알려 준 IP 로 바꾸기
+#    관제 서버도 이 PC 에서 돌리면 127.0.0.1 로 적고: bash ~/SSAFY_FINAL/tools/server/server.sh install && bash ~/SSAFY_FINAL/tools/server/server.sh start
 ```
 
 ## 확인

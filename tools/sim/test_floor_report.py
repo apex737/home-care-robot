@@ -53,7 +53,7 @@ class TestFloorReport(unittest.TestCase):
     def test_unknown_then_lying_then_emergency(self):
         self.assertEqual(self.run_scene(True), (True, False))
         self.assertEqual(self.clock, 15.5)  # Enter alone at 15s did not release
-        for word in ['unknown', 'lying', 'emergency', 'MediaMTX', 'Mock']:
+        for word in ['unknown', 'lying', 'emergency', 'MediaMTX', '관제 서버']:
             self.assertTrue(any(word in line for line in self.messages))
 
     def test_external_release_after_late_upgrade(self):

@@ -1,6 +1,6 @@
 # 터틀봇 시연 명령어 모음
 
-WSL Ubuntu 22.04 · ROS 2 Humble · Gazebo · 로컬 Mock 서버 기준입니다. 새 터미널마다 저장소 루트로 이동합니다. Ubuntu에 직접 설치했다면 실제 저장소 경로를 사용하세요.
+WSL Ubuntu 22.04 · ROS 2 Humble · Gazebo · 이 PC 의 관제 서버([tools/server](../tools/server/README.md)) 기준입니다. 새 터미널마다 저장소 루트로 이동합니다. Ubuntu에 직접 설치했다면 실제 저장소 경로를 사용하세요.
 
 ```bash
 cd /mnt/c/work/SSAFY_FINAL
@@ -39,35 +39,22 @@ bash tools/sim/demo.sh scenario med,wake_bed,wake_floor,occluded
 - **책장 뒤**는 배치 후 Enter로 출동하고, 영상 확인 후 해제 안내에서 Enter를 누릅니다. 별도 mmWave 명령은 필요 없습니다.
 - 같은 자리에서 다시 촬영할 때는 응급 해제 후 60초 이상 기다리세요.
 
-## 2. Mock 서버 실시간 로그
+## 2. 관제 서버 실시간 알림
 
-**터미널 3**에서 최근 30줄부터 새 로그를 계속 봅니다. `Ctrl+C`는 로그 조회만 종료합니다.
-
-```bash
-tail -n 30 -F "${TB3_SIM_OUT:-$HOME/tb3_sim_out}/ros_logs/mock.log"
-```
-
-명령·복약·응급 이벤트·사진만 보려면 아래 명령을 대신 사용합니다.
+관제 화면은 <http://localhost:8080> 입니다. **터미널 3**에서 응급 이벤트·사진·명령 결과 알림을 봅니다. `Ctrl+C`는 조회만 종료합니다.
 
 ```bash
-tail -n 50 -F "${TB3_SIM_OUT:-$HOME/tb3_sim_out}/ros_logs/mock.log" | grep --line-buffered -E 'EVENT|명령|복약|CAPTURE|사진'
+python3 tools/server/client.py watch
 ```
 
 책장 뒤 장면에서는 첫 `arrived`에서 영상 송출이 시작되고, 위치를 바꾸면 `arrived`가 다시 들어옵니다. `person_found` 뒤에 `assessment_updated`의 **`severity=emergency`**까지 확인하세요. 자세만 갱신돼도 같은 이벤트가 들어올 수 있습니다.
 
 ## 3. 서버 수신 데이터 조회
 
-기본 Mock 서버 주소는 `http://127.0.0.1:8080`입니다. 아래 API는 로컬 시뮬레이션용입니다.
-
 ```bash
-# 현재 상태, 마지막 heartbeat, 명령 처리 결과
-curl -fsS http://127.0.0.1:8080/mock/status | python3 -m json.tool --no-ensure-ascii
-
-# 응급 이벤트 전체
-curl -fsS http://127.0.0.1:8080/mock/events | python3 -m json.tool --no-ensure-ascii
-
-# 수신 사진 메타데이터와 파일 크기
-curl -fsS http://127.0.0.1:8080/mock/captures | python3 -m json.tool --no-ensure-ascii
+python3 tools/server/client.py status     # 로봇 최신 상태
+python3 tools/server/client.py events 3   # 최근 사고 3건의 이벤트·사진 주소
+bash tools/server/server.sh log           # 서버 로그
 ```
 
 ## 4. 로봇 판단과 실시간 영상

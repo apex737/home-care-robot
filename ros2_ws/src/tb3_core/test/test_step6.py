@@ -154,12 +154,12 @@ def test_streamer_cmd_formats():
     assert Streamer(ffmpeg='/no/such/ffmpeg').start('x') is False
 
 
-# ---------------------------------------------------------------- 업로드 ↔ Mock 서버
+# ---------------------------------------------------------------- 업로드 ↔ 서버 대역
 @pytest.fixture(scope='module')
 def mock():
-    spec = importlib.util.spec_from_file_location('mock_server', os.path.join(ROOT, 'mock_server', 'mock_server.py'))
+    spec = importlib.util.spec_from_file_location('robot_api_stub', os.path.join(os.path.dirname(__file__), 'robot_api_stub.py'))
     m = importlib.util.module_from_spec(spec)
-    sys.modules['mock_server'] = m
+    sys.modules['robot_api_stub'] = m
     spec.loader.exec_module(m)
     m.ARGS = type('A', (), {'token': 'dev-token', 'delay': 0.0, 'log': None, 'capture_dir': None, 'quiet': 0})()
     m.log = lambda msg: None

@@ -1,47 +1,55 @@
-"""Step 7 Gazebo 통합 시험 드라이버 (step7_sim_run.sh 가 sim+nav+vision+mock(--state-file)+robot 을 띄운 상태에서).
+"""Step 7 Gazebo 통합 시험 드라이버 (step7_sim_run.sh 가 sim+nav+vision+관제 서버+장애 프록시+robot 을 띄운 상태에서).
 
 장면
-  SV    서버를 끈 채 응급 발생(경로 B 바닥 누움) → 10초 더 꺼 둠 → 서버 재시작(상태 파일로 이어서)
+  SV    서버를 끈 채 응급 발생(경로 B 바닥 누움) → 10초 더 꺼 둠 → 서버 재시작(DB 기록은 그대로)
         → 큐에 쌓인 이벤트가 순서대로 빠짐없이 도착, 같은 message_id 중복 저장 없음, 사진도 도착
-  D30   응급 중(경로 A) 30초 끊김(Mock 장애 주입 refuse = 와이파이 끊김) → 서버 판정 '연결 확인 중'(10초)·'응답 없음'(30초)
+  D30   응급 중(경로 A) 30초 끊김(fault_proxy refuse = 와이파이 끊김) → 서버 판정 '연결 확인 중'(10초)·'응답 없음'(30초)
         → 복구 후 이벤트·사진 모두 도착
-  RS    응급 중 이벤트·사진 서버가 503 → 로봇 프로세스 재시작 → boot_id 바뀜, 큐에 남은 이벤트·사진 재전송
+  RS    응급 중 이벤트·사진 서버가 503 → 로봇 프로세스 재시작 → 큐에 남은 이벤트·사진 재전송
         → 같은 event_id 로 응급을 이어 감(assessment_updated robot_restarted, 다시 접근·확인, 사진은 다시 안 찍음)
         → end_emergency 성공 (12/13 설계 결정 10번. 예전엔 순찰로 돌아가 end_emergency 가 not_in_emergency)
   LOOP  응급 흐름 전체(simulate_mmwave → 접근 → 사람 확인 → 사진 → end_emergency → 순찰 복귀) N회 (기본 10)
-공통 검사: 사고별 message_id 가 -01 부터 빈 번호 없이 이어짐, 서버 event_log 에 같은 message_id 가 두 번 없음
+공통 검사: 사고별 message_id 가 -01 부터 빈 번호 없이 이어짐, 서버 DB 에 같은 message_id 가 두 번 없음
 """
 import importlib.util
+import json
 import math
 import os
 import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location('s5', os.path.join(HERE, 'step5_sim_test.py'))
 s5 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(s5)
-say, get, post, hb, events, wait, mark, new_logs, spawn, delete, end_emergency = (
-    s5.say, s5.get, s5.post, s5.hb, s5.events, s5.wait, s5.mark, s5.new_logs, s5.spawn, s5.delete, s5.end_emergency)
+say, captures, command, hb, events, wait, mark, new_logs, spawn, delete, end_emergency = (
+    s5.say, s5.captures, s5.command, s5.hb, s5.events, s5.wait, s5.mark, s5.new_logs, s5.spawn, s5.delete, s5.end_emergency)
 S = s5.S
 RESULT = {}
 LOGS = f'{S}/ros_logs'
-MOCK_CMD = ['python3', '-u', os.path.join(HERE, '..', '..', 'mock_server', 'mock_server.py'), '--quiet', '30',
-            '--log', f'{S}/step7_hb.jsonl', '--capture-dir', f'{S}/captures', '--state-file', f'{S}/mock_state.json']
+PROXY = os.environ.get('TB3_FAULT_PROXY', 'http://127.0.0.1:8081')     # 로봇은 이 프록시를 거쳐 서버에 붙는다
+SERVER_SH = os.path.join(HERE, '..', 'server', 'server.sh')
+alive = s5.SERVER.alive
 
 
 def bg(*args):
     subprocess.run(['bash', os.path.join(HERE, 'bg.sh'), *args], capture_output=True, timeout=60)
 
 
-def alive():
-    try:
-        get('/mock/status')
-        return True
-    except OSError:
-        return False
+def server(action):
+    """관제 서버 켜기·끄기. DB 는 그대로라 기록이 이어진다. 다른 곳에서 켠 서버면 끄지 못하고 False."""
+    r = subprocess.run(['bash', SERVER_SH, action], capture_output=True, text=True, timeout=180)
+    if r.returncode:
+        say(f'server.sh {action} 실패: {(r.stdout + r.stderr).strip()[-200:]}')
+    return r.returncode == 0
+
+
+def fault(mode, sec=0, paths=None):
+    body = json.dumps({'mode': mode, 'sec': sec, 'paths': paths}).encode()
+    urllib.request.urlopen(urllib.request.Request(PROXY + '/_fault', data=body), timeout=3).close()
 
 
 def ev_of(eid, typ=None):
@@ -49,7 +57,7 @@ def ev_of(eid, typ=None):
 
 
 def caps(eid):
-    return [c for c in get('/mock/captures') if c['event_id'] == eid]
+    return [c for c in captures() if c['event_id'] == eid]
 
 
 def check_ids(tag, eid):
@@ -58,10 +66,8 @@ def check_ids(tag, eid):
     nums = [int(m.rsplit('-', 1)[1]) for m in mids]
     contiguous = nums == list(range(1, len(nums) + 1))
     unique = len(set(mids)) == len(mids)
-    st = get('/mock/status')
     say(f'{tag} {eid} 이벤트 {len(mids)}개 {" → ".join(e["type"] for e in ev_of(eid))}')
-    say(f'{tag} message_id 연속 {"OK" if contiguous else "NG " + str(nums)}, 중복 저장 {"없음 OK" if unique else "있음 NG"}'
-        f' (서버가 받은 중복 재전송: 이벤트 {st["duplicates"]["events"]}·사진 {st["duplicates"]["captures"]})')
+    say(f'{tag} message_id 연속 {"OK" if contiguous else "NG " + str(nums)}, 중복 저장 {"없음 OK" if unique else "있음 NG"}')
     return contiguous and unique
 
 
@@ -81,16 +87,18 @@ def end_and_wait(tag):
 # ---------------------------------------------------------------- SV: 서버 꺼진 채 응급 → 서버 재시작
 def scene_sv():
     say('=== SV: 서버를 끈 채 경로 B 응급 발생 → 서버 재시작')
-    n_before = len(get('/mock/events'))
-    bg('stop', 'mock')
-    say(f'Mock 서버 끔 (응답 {"있음 NG" if alive() else "없음 OK"})')
+    n_before = len(events())
+    if not server('stop'):
+        RESULT['SV'] = False
+        return
+    say(f'관제 서버 끔 (응답 {"있음 NG" if alive() else "없음 OK"})')
     m = mark()
     spawn('lying_side', 1.85, -0.45, math.pi)
     started = wait(lambda: any('응급 시작' in ln for ln in s5.log_lines()[m:]), 300, step=1.0)
     if not started:
         say('SV 로봇이 응급을 시작하지 않음 NG')
         RESULT['SV'] = False
-        bg('start', 'mock', *MOCK_CMD)
+        server('start')
         delete()
         return
     eid = next(ln for ln in s5.log_lines()[m:] if '응급 시작' in ln).split('응급 시작 ')[1].split()[0]
@@ -98,11 +106,9 @@ def scene_sv():
     time.sleep(10)
     q = [ln.split('] ', 2)[-1][:120] for ln in s5.log_lines()[m:] if '전송 실패' in ln]
     say(f'SV 끊긴 동안 로봇 로그: 전송 실패 {len(q)}줄, 예: {q[-1] if q else "-"}')
-    shutil.copy(f'{LOGS}/mock.log', f'{LOGS}/mock_before_restart.log')
-    bg('start', 'mock', *MOCK_CMD)
-    ok = wait(alive, 15)
-    restored = len(get('/mock/events')) if ok else -1
-    say(f'Mock 서버 재시작 {"OK" if ok else "NG"}, 상태 파일로 이어받은 이벤트 {restored}개 (끄기 전 {n_before})')
+    ok = server('start') and wait(alive, 15)
+    restored = len([e for e in events() if e['event_id'] != eid]) if ok else -1
+    say(f'관제 서버 재시작 {"OK" if ok else "NG"}, DB 에서 이어받은 이벤트 {restored}개 (끄기 전 {n_before})')
     st = wait(lambda: ev_of(eid, 'emergency_started'), 30, step=0.5)
     t_st = time.monotonic()
     done = wait(lambda: ev_of(eid, 'capture_done'), 120, step=1.0)
@@ -121,7 +127,7 @@ def scene_d30():
     say('=== D30: 경로 A 응급 중 30초 끊김 (와이파이 끊김 흉내)')
     spawn('lying_side', 1.6, -0.45, math.pi)
     n0 = len(events())
-    post('/mock/command', {'command': 'simulate_mmwave', 'parameters': {'x': 1.6, 'y': -0.45}, 'ttl': 30})
+    command('simulate_mmwave', {'x': 1.6, 'y': -0.45})
     st = wait(lambda: [e for e in events()[n0:] if e['type'] == 'emergency_started'], 10)
     if not st:
         say('D30 emergency_started 없음 NG')
@@ -129,18 +135,18 @@ def scene_d30():
         delete()
         return
     eid = st[0]['event_id']
-    post('/mock/fault', {'mode': 'refuse', 'sec': 30})
+    fault('refuse', 30)
     t0 = time.monotonic()
     links = []
     while time.monotonic() - t0 < 33:
-        lk = get('/mock/status')['link']
+        lk = s5.SERVER.link()
         if not links or links[-1][1] != lk:
             links.append((round(time.monotonic() - t0, 1), lk))
         time.sleep(0.5)
     say(f'D30 서버 판정 변화: {links}')
     got_during = [e['type'] for e in ev_of(eid)]
     done = wait(lambda: ev_of(eid, 'capture_done'), 120, step=1.0)
-    recovered = wait(lambda: get('/mock/status')['link'] == 'ok', 10)
+    recovered = wait(lambda: s5.SERVER.link() == 'ok', 10)
     say(f'D30 끊긴 동안 서버가 받은 이벤트 {got_during}, 복구 {"OK" if recovered else "NG"}, '
         f'capture_done {"OK" if done else "NG"}')
     ids_ok = check_ids('D30', eid)
@@ -148,12 +154,10 @@ def scene_d30():
     states = [lk for _, lk in links]
     end_and_wait('D30')
     delete()
-    # 서버 재시작 뒤에도 받은 기록이 남아 같은 message_id 를 중복 저장하지 않는지 (상태 파일)
-    n_ev, n_cap = len(get('/mock/events')), len(get('/mock/captures'))
-    bg('stop', 'mock')
-    bg('start', 'mock', *MOCK_CMD)
-    up = wait(alive, 15)
-    kept = up and (len(get('/mock/events')), len(get('/mock/captures'))) == (n_ev, n_cap)
+    # 서버 재시작 뒤에도 받은 기록이 남아 사라지지 않는지 (DB)
+    n_ev, n_cap = len(events()), len(captures())
+    up = server('stop') and server('start') and wait(alive, 15)
+    kept = up and (len(events()), len(captures())) == (n_ev, n_cap)
     say(f'D30 서버 재시작: 이벤트 {n_ev}개·사진 {n_cap}장 → {"그대로 OK" if kept else "NG"}')
     RESULT['D30'] = bool(done and ids_ok and caps_ok and 'checking' in states and 'lost' in states and recovered
                          and kept)
@@ -164,9 +168,8 @@ def scene_rs():
     say('=== RS: 응급 중 서버 503 → 로봇 프로세스 재시작 → 같은 응급 이어 가기')
     spawn('lying_side', 1.6, -0.45, math.pi)
     n0 = len(events())
-    boot0 = hb()['boot_id']
     m = mark()
-    post('/mock/command', {'command': 'simulate_mmwave', 'parameters': {'x': 1.6, 'y': -0.45}, 'ttl': 30})
+    command('simulate_mmwave', {'x': 1.6, 'y': -0.45})
     st = wait(lambda: [e for e in events()[n0:] if e['type'] == 'emergency_started'], 10)
     if not st:
         say('RS emergency_started 없음 NG')
@@ -174,7 +177,7 @@ def scene_rs():
         delete()
         return
     eid = st[0]['event_id']
-    post('/mock/fault', {'mode': '503', 'sec': 600, 'paths': ['events', 'captures']})
+    fault('503', 600, ['events', 'captures'])
     queued = wait(lambda: any(f'이벤트 capture_done {eid}' in ln for ln in s5.log_lines()[m:]), 150, step=1.0)
     time.sleep(3)
     pend = [ln.split('] ', 2)[-1][:100] for ln in s5.log_lines()[m:] if '[큐 ' in ln]
@@ -182,17 +185,19 @@ def scene_rs():
         f', 로그 예: {pend[-1] if pend else "-"}')
     shutil.copy(s5.ROBOT_LOG, f'{LOGS}/robot_before_restart.log')
     bg('stop', 'robot')
+    t_stop = time.time()
     say('RS 로봇 프로세스 종료 (마네킹은 그대로)')
-    bg('start', 'robot', 'ros2', 'launch', 'tb3_core', 'robot.launch.py', 'extra_params:=' + os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sim_overrides.yaml'))
-    new_boot = wait(lambda: hb() and hb()['boot_id'] != boot0 and hb(), 60, step=1.0)
-    say(f'RS 로봇 재시작: boot_id {boot0} → {new_boot and new_boot["boot_id"]} seq={new_boot and new_boot["seq"]} '
+    bg('start', 'robot', 'ros2', 'launch', 'tb3_core', 'robot.launch.py', 'extra_params:=' + os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sim_overrides.yaml'),
+       'server_url:=' + PROXY)
+    new_boot = wait(lambda: hb() and hb()['ts'] > t_stop and hb(), 60, step=1.0)
+    say(f'RS 로봇 재시작: heartbeat 다시 옴 {"OK" if new_boot else "NG"} '
         f'mode={new_boot and new_boot["mode"]}')
-    resumed = wait(lambda: hb()['boot_id'] != boot0 and hb()['mode'] == 'emergency' and hb()['event_id'] == eid, 90)
+    resumed = wait(lambda: hb()['ts'] > t_stop and hb()['mode'] == 'emergency' and hb()['event_id'] == eid, 90)
     say(f'RS 재시작 뒤 같은 응급 {eid} 이어 감 {"OK" if resumed else "NG"}')
     resend = [ln.split('] ', 2)[-1][:160] for ln in s5.log_lines() if '재전송 큐' in ln or '이어 감' in ln]
     say(f'RS 재시작 로그: {resend}')
     time.sleep(5)
-    post('/mock/fault', {'mode': 'none', 'sec': 0})
+    fault('none')
     restarted = wait(lambda: [e for e in ev_of(eid, 'assessment_updated')
                               if (e.get('detail') or {}).get('reason') == 'robot_restarted'], 60, step=1.0)
     refound = wait(lambda: len(ev_of(eid, 'person_found')) >= 2, 120, step=1.0)
@@ -225,7 +230,7 @@ def loop_once(i):
     spawn('lying_side', x, y, math.pi if x > 0.8 else 0.0)
     n0 = len(events())
     t0 = time.monotonic()
-    post('/mock/command', {'command': 'simulate_mmwave', 'parameters': {'x': x, 'y': y}, 'ttl': 30})
+    command('simulate_mmwave', {'x': x, 'y': y})
     st = wait(lambda: [e for e in events()[n0:] if e['type'] == 'emergency_started'], 10)
     if not st:
         delete()

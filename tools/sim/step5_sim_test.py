@@ -1,7 +1,7 @@
-"""Step 5 Gazebo 통합 시험 드라이버 (WSL 에서 실행, sim+nav+vision+mock+robot 이 떠 있는 상태).
+"""Step 5 Gazebo 통합 시험 드라이버 (sim+nav+vision+관제 서버+robot 이 떠 있는 상태).
 
 장면
-  A   경로 A: simulate_mmwave → emergency_started 2초 이내, 접근 출발, 응급 중 다른 명령 busy_emergency, end_emergency
+  A   경로 A: simulate_mmwave → 등록→emergency_started 3초 이내(heartbeat 대기 최대 1초 포함), 접근 출발, 응급 중 다른 명령 busy_emergency, end_emergency
   B1  침대 위 누움 → 신고 안 함
   B3  바닥 누움인데 계속 움직임(못 일어나 버둥댐) → 약 60초 뒤 suspected (12/13 결정 12번, 예전엔 dismiss)
   B5  바닥 누움 → 그 자리에서 일어섬(서 있는 마네킹으로 교체) → 자세 회복 dismiss, 신고 없음
@@ -15,13 +15,17 @@ import math
 import subprocess
 import sys
 import time
-import urllib.request
 
 from ament_index_python.packages import get_package_share_directory
 
 S = os.environ.get('TB3_SIM_OUT', os.path.expanduser('~/tb3_sim_out'))
 ROBOT_LOG = f'{S}/ros_logs/robot.log'
-MOCK = os.environ.get('TB3_SIM_MOCK', 'http://127.0.0.1:8080')
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'server'))
+from client import Client  # noqa: E402  tools/server/client.py
+
+SERVER = Client()                      # 실제 관제 서버 (주소: TB3_SERVER_URL, 기본 127.0.0.1:8080)
+hb, events, captures, command, cmd_state = (          # events·captures 는 이 시험이 시작된 뒤의 사고만
+    SERVER.heartbeat, SERVER.events, SERVER.captures, SERVER.command, SERVER.command_result)
 OUT = []
 T0 = time.monotonic()
 
@@ -30,33 +34,6 @@ def say(msg):
     line = f'[{time.monotonic() - T0:6.1f}s] {msg}'
     print(line, flush=True)
     OUT.append(line)
-
-
-def get(path):
-    with urllib.request.urlopen(MOCK + path, timeout=3) as r:
-        return json.loads(r.read())
-
-
-def post(path, obj):
-    req = urllib.request.Request(MOCK + path, data=json.dumps(obj).encode(), method='POST',
-                                 headers={'Content-Type': 'application/json'})
-    with urllib.request.urlopen(req, timeout=3) as r:
-        return json.loads(r.read())
-
-
-def hb():
-    return get('/mock/status')['last_heartbeat']
-
-
-def events():
-    return [e['body'] | {'_lat': e.get('latency_from_command_sec')} for e in get('/mock/events')]
-
-
-def cmd_state(cid):
-    for c in get('/mock/status')['commands']:
-        if c['command_id'] == cid:
-            return c
-    return None
 
 
 def wait(cond, sec, step=0.25):
@@ -110,7 +87,7 @@ def move(pose, x, y, yaw, z=0.0, name='figure'):
 
 
 def end_emergency(tag):
-    c = post('/mock/command', {'command': 'end_emergency', 'event_id': 'current', 'ttl': 30})
+    c = SERVER.end_emergency()
     st = wait(lambda: (cmd_state(c['command_id']) or {}).get('state') in ('completed', 'failed') and
               cmd_state(c['command_id']), 10)
     ok = wait(lambda: hb()['mode'] in ('patrol', 'idle'), 10)
@@ -126,22 +103,23 @@ def scene_a():
     say('=== A: 경로 A simulate_mmwave (1.5, 0.0)')
     m = mark()
     n0 = len(events())
-    c = post('/mock/command', {'command': 'simulate_mmwave', 'parameters': {'x': 1.5, 'y': 0.0}, 'ttl': 30})
+    c = command('simulate_mmwave', {'x': 1.5, 'y': 0.0})
     ev = wait(lambda: [e for e in events()[n0:] if e['type'] == 'emergency_started'], 10)
     e = ev[0] if ev else None
     if not e:
         say('A emergency_started 없음 NG')
         RESULT['A'] = False
         return
+    lat = e['_rx'] - c['posted_at']        # heartbeat 응답에 실리기까지 최대 1초가 들어간다
     say(f'A emergency_started {e["message_id"]} source={e["source"]} severity={e["severity"]} target={e["target"]} '
-        f'evidence={e["evidence"]} 명령→수신 {e["_lat"]}s')
+        f'evidence={e["evidence"]} 명령 등록→수신 {lat:.2f}s')
     h = wait(lambda: hb()['mode'] == 'emergency' and hb()['event_id'] == e['event_id'] and hb(), 5)
     say(f'A heartbeat mode={h and h["mode"]} event_id={h and h["event_id"]} nav={h and h["nav_state"]}')
     st = wait(lambda: (cmd_state(c['command_id']) or {}).get('state') in ('completed', 'failed') and
               cmd_state(c['command_id']), 10)
     say(f'A 명령 결과 {st and st["state"]} {st and st["error"]}')
     # 응급 중 다른 명령
-    c2 = post('/mock/command', {'command': 'simulate_mmwave', 'parameters': {'x': 0.0, 'y': 0.0}, 'ttl': 30})
+    c2 = command('simulate_mmwave', {'x': 0.0, 'y': 0.0})
     st2 = wait(lambda: (cmd_state(c2['command_id']) or {}).get('state') in ('completed', 'failed') and
                cmd_state(c2['command_id']), 10)
     say(f'A 응급 중 두 번째 simulate_mmwave → {st2 and st2["state"]} ({st2 and st2["error"]})')
@@ -152,7 +130,7 @@ def scene_a():
     for ln in new_logs(m):
         say('   log: ' + ln)
     end_emergency('A')
-    RESULT['A'] = bool(e and e['_lat'] is not None and e['_lat'] <= 2.0 and h and st2 and
+    RESULT['A'] = bool(e and lat <= 3.0 and h and st2 and
                        st2['error'] == 'busy_emergency')
 
 
@@ -308,4 +286,4 @@ if __name__ == '__main__':
     with open(f'{S}/step5_result.txt', 'w', encoding='utf-8') as f:
         f.write('\n'.join(OUT) + '\n')
     with open(f'{S}/step5_events.json', 'w', encoding='utf-8') as f:
-        json.dump(get('/mock/events'), f, ensure_ascii=False, indent=1)
+        json.dump(events(), f, ensure_ascii=False, indent=1)

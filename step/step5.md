@@ -1,5 +1,7 @@
 # Step 5. 응급 시작 두 경로 (A 좌표 이동, B 순찰 중 발견)
 
+> 12/23: 아래의 `mock_server/`·`/mock/*` 는 당시 기록이다. 지금은 실제 관제 서버로 바뀌었다 → [`tools/server/README.md`](../tools/server/README.md)
+
 ## 목표
 두 감지 경로가 모두 같은 `emergency_started` 이벤트로 응급 모드를 시작하게 한다.
 - 경로 A: 관제 화면 데모 버튼(mmWave 대체) → heartbeat 응답 `simulate_mmwave {x, y}` → 순찰 중단 → 좌표로 이동

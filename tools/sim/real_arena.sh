@@ -1,7 +1,7 @@
 #!/bin/bash
 # 실물 아레나 시뮬 (sim2real 준비): 12/21 실물 지도 그대로의 Gazebo 월드 + 리얼센스 카메라 + 실물 설정(real_overrides).
 #
-#   bash tools/sim/real_arena.sh up        # Gazebo(+RViz·판정 화면) → NAV2(nav2_params_real) → 비전 → Mock 서버 → 로봇(HOME 대기)
+#   bash tools/sim/real_arena.sh up        # Gazebo(+RViz·판정 화면) → NAV2(nav2_params_real) → 비전 → 관제 서버 → 로봇(HOME 대기)
 #                                          #   GUI=false 면 화면 없이
 #   bash tools/sim/real_arena.sh scene N   # 시연 장면 N 실행 (1 HOME→침실→도킹, 2 복약, 3 낙상, 4 가려진 사람) → scenario_real.py
 #   bash tools/sim/real_arena.sh log       # 로봇 판단 로그
@@ -21,7 +21,7 @@ case "$1" in
     bash $REPO/tools/killgz.sh | tail -1
     (cd ~/ros2_ws && colcon build --symlink-install --packages-select tb3_home tb3_core tb3_nav tb3_vision 2>&1 | tail -1)
     G=${GUI:-true}
-    rm -f $S/ros_logs/{sim,nav,vision,mock,robot,pi,view}.log ~/.tb3/outbox.db*
+    rm -f $S/ros_logs/{sim,nav,vision,robot,pi,view}.log ~/.tb3/outbox.db*
     $B start sim ros2 launch tb3_home sim_home.launch.py gui:=$G x_pose:=${HOME_POSE[0]} y_pose:=${HOME_POSE[1]} yaw:=${HOME_POSE[2]}
     for i in $(seq 1 70); do grep -qE "Spawn status|Spawn service failed" $S/ros_logs/sim.log 2>/dev/null && break; sleep 2; done
     sleep 3
@@ -33,7 +33,7 @@ case "$1" in
     $B start vision ros2 launch tb3_vision vision.launch.py imgsz:=${VISION_IMGSZ:-960} camera_hfov:=$HFOV
     for i in $(seq 1 60); do grep -q "person_observation" $S/ros_logs/vision.log 2>/dev/null && break; sleep 2; done
     [ "$G" = true ] && $B start view ros2 run rqt_image_view rqt_image_view /vision/annotated/compressed
-    $B start mock python3 -u $REPO/mock_server/mock_server.py --quiet 30
+    bash $REPO/tools/server/server.sh start || echo '경고: 관제 서버 없이 계속'
     sleep 1
     OV=$S/real_arena_run.yaml; sed "s|^\( *rooms_file:\).*|\1 $ROOMS|" $HERE/real_arena.yaml > $OV
     $B start robot ros2 launch tb3_core robot.launch.py extra_params:=$REPO/tools/real/real_overrides.yaml,$OV
@@ -42,6 +42,6 @@ case "$1" in
     ;;
   scene) shift; python3 -u $HERE/scenario_real.py "$@" ;;
   log)   tail -n 30 -f $S/ros_logs/robot.log | grep --line-buffered -E "경로|정책|응급|명령|독|복약|탐색" | sed -u 's/.*\[tb3_robot\]: //' ;;
-  down)  for n in pi robot mock view vision nav sim; do $B stop $n >/dev/null 2>&1; done; bash $REPO/tools/killgz.sh | tail -1 ;;
+  down)  for n in pi robot view vision nav sim; do $B stop $n >/dev/null 2>&1; done; bash $REPO/tools/server/server.sh stop; bash $REPO/tools/killgz.sh | tail -1 ;;
   *)     sed -n '2,10p' "$0" ;;
 esac

@@ -1,4 +1,4 @@
-"""Step 6 Gazebo 통합 시험 드라이버 (step6_sim_run.sh 가 sim+nav+vision+mock+robot(+MediaMTX) 을 띄운 상태에서).
+"""Step 6 Gazebo 통합 시험 드라이버 (step6_sim_run.sh 가 sim+nav+vision+관제 서버+robot(+MediaMTX) 을 띄운 상태에서).
 
 장면
   A6  경로 A + 사람 있음: 마네킹(바닥 누움) 좌표로 simulate_mmwave → arrived → person_found(evidence) → 사진(첫 장은
@@ -19,8 +19,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location('s5', os.path.join(HERE, 'step5_sim_test.py'))
 s5 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(s5)
-say, get, post, hb, events, wait, mark, new_logs, spawn, delete, end_emergency = (
-    s5.say, s5.get, s5.post, s5.hb, s5.events, s5.wait, s5.mark, s5.new_logs, s5.spawn, s5.delete, s5.end_emergency)
+say, captures, command, hb, events, wait, mark, new_logs, spawn, delete, end_emergency = (
+    s5.say, s5.captures, s5.command, s5.hb, s5.events, s5.wait, s5.mark, s5.new_logs, s5.spawn, s5.delete, s5.end_emergency)
 S = s5.S
 RESULT = {}
 MTX_API = os.environ.get('MTX_API', 'http://127.0.0.1:9997')
@@ -31,7 +31,7 @@ def ev_of(eid, typ=None):
 
 
 def caps(eid):
-    return [c for c in get('/mock/captures') if c['event_id'] == eid]
+    return [c for c in captures() if c['event_id'] == eid]
 
 
 def stream_alive(sid):
@@ -70,7 +70,7 @@ def scene_a6():
     say('=== A6: 경로 A + 마네킹 (침실 바닥 누움 (1.6, -0.45))')
     spawn('lying_side', 1.6, -0.45, math.pi)
     m, n0 = mark(), len(events())
-    post('/mock/command', {'command': 'simulate_mmwave', 'parameters': {'x': 1.6, 'y': -0.45}, 'ttl': 30})
+    command('simulate_mmwave', {'x': 1.6, 'y': -0.45})
     st = wait(lambda: [e for e in events()[n0:] if e['type'] == 'emergency_started'], 10)
     if not st:
         say('A6 emergency_started 없음 NG')
@@ -106,7 +106,7 @@ def scene_an():
     say('=== AN: 경로 A + 사람 없음 (거실 빈 좌표 (-0.5, 0.5))')
     m, n0 = mark(), len(events())
     t0 = time.monotonic()
-    post('/mock/command', {'command': 'simulate_mmwave', 'parameters': {'x': -0.5, 'y': 0.5}, 'ttl': 30})
+    command('simulate_mmwave', {'x': -0.5, 'y': 0.5})
     st = wait(lambda: [e for e in events()[n0:] if e['type'] == 'emergency_started'], 10)
     if not st:
         say('AN emergency_started 없음 NG')
@@ -167,4 +167,4 @@ if __name__ == '__main__':
     with open(f'{S}/step6_result.txt', 'w', encoding='utf-8') as f:
         f.write('\n'.join(s5.OUT) + '\n')
     with open(f'{S}/step6_events.json', 'w', encoding='utf-8') as f:
-        json.dump({'events': get('/mock/events'), 'captures': get('/mock/captures')}, f, ensure_ascii=False, indent=1)
+        json.dump({'events': events(), 'captures': captures()}, f, ensure_ascii=False, indent=1)

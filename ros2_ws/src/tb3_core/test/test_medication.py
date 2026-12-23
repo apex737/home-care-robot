@@ -349,8 +349,8 @@ def test_deliver_medication_command_guards_and_approach_geometry():
     assert b2['medication'] == {'command_id': 'cmd-203', 'state': 'aborted'}
 
 
-def test_mock_server_deliver_medication_and_status():
-    """Mock 서버에 deliver_medication 명령 주입 후 heartbeat 응답·/mock/status 의 docked·medication 표시를 검증한다."""
+def test_stub_server_deliver_medication_and_status():
+    """서버 대역에 deliver_medication 명령 주입 후 heartbeat 응답·status() 의 docked·medication 표시를 검증한다."""
     from http.server import ThreadingHTTPServer
     import importlib.util
     import json
@@ -361,8 +361,7 @@ def test_mock_server_deliver_medication_and_status():
 
     from tb3_core.heartbeat import HeartbeatBuilder
 
-    root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
-    spec = importlib.util.spec_from_file_location('mock_server_med', os.path.join(root, 'mock_server', 'mock_server.py'))
+    spec = importlib.util.spec_from_file_location('robot_api_stub_med', os.path.join(os.path.dirname(__file__), 'robot_api_stub.py'))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     logs: list[str] = []
@@ -388,15 +387,15 @@ def test_mock_server_deliver_medication_and_status():
 
     try:
         hb = HeartbeatBuilder('tb3-01', 'home-01')
-        # 1) 독 정차 heartbeat → /mock/status 에 docked=True, medication=None
+        # 1) 독 정차 heartbeat → status() 에 docked=True, medication=None
         r0 = req('/api/robot/heartbeat', hb.build(mode='idle', pose=(-0.4, -1.0, -1.57), room='living',
                                                   nav_state='idle', docked=True), auth=True)
         assert r0['command'] == 'none'
-        st0 = req('/mock/status')
+        st0 = m.status()
         assert st0['docked'] is True and st0['medication'] is None
 
-        # 2) /mock/command 로 deliver_medication 주입 → 다음 heartbeat 응답에 실려 옴
-        c = req('/mock/command', {'command': 'deliver_medication', 'ttl': 30})
+        # 2) add_command 로 deliver_medication 주입 → 다음 heartbeat 응답에 실려 옴
+        c = m.add_command({'command': 'deliver_medication', 'ttl': 30})
         cid = c['command_id']
         r1 = req('/api/robot/heartbeat', hb.build(mode='idle', pose=(-0.4, -1.0, -1.57), room='living',
                                                   nav_state='idle', docked=True), auth=True)
@@ -408,7 +407,7 @@ def test_mock_server_deliver_medication_and_status():
             command_result={'command_id': cid, 'status': 'completed', 'error': None},
             docked=False, medication={'command_id': cid, 'state': 'delivering'}), auth=True)
         assert r2.get('ack_command_id') == cid
-        st1 = req('/mock/status')
+        st1 = m.status()
         assert st1['docked'] is False
         assert st1['medication'] == {'command_id': cid, 'state': 'delivering'}
 
@@ -418,7 +417,7 @@ def test_mock_server_deliver_medication_and_status():
         req('/api/robot/heartbeat', hb.build(mode='idle', pose=(-0.42, -0.08, 1.83), room='living',
                                              nav_state='arrived', docked=False,
                                              medication={'command_id': cid, 'state': 'delivered'}), auth=True)
-        st2 = req('/mock/status')
+        st2 = m.status()
         assert st2['medication'] == {'command_id': cid, 'state': 'delivered'}
         med_logs = [ln for ln in logs if ln.startswith('복약 상태 변경:')]
         assert med_logs == [f'복약 상태 변경: {cid} → delivering', f'복약 상태 변경: {cid} → delivered']

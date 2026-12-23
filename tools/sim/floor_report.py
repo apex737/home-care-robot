@@ -60,7 +60,7 @@ def floor_report(eid, events, stream_path, caption, interactive, hold_sec):
             watching = True
         if not reported and any(e['type'] == 'assessment_updated' and e.get('severity') == 'emergency'
                                 for e in observations):
-            caption('Mock 관제에서 응급 격상 수신 · ' + eid)
+            caption('관제 서버에서 응급 격상 수신 · ' + eid)
             reported = True
         passed = live and reported and any(
             (e.get('evidence') or {}).get('surface') == 'floor' and e['evidence'].get('posture') == 'lying'

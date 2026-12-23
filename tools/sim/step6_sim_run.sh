@@ -1,5 +1,5 @@
 # Step 6 Gazebo 통합 시험 (WSL): bash tools/sim/step6_sim_run.sh [B6,A6,AN]
-# sim + NAV2 + vision + Mock 서버 + robot_node 를 띄우고 step6_sim_test.py 로 장면을 차례로 시험한 뒤 모두 끈다.
+# sim + NAV2 + vision + 관제 서버 + robot_node 를 띄우고 step6_sim_test.py 로 장면을 차례로 시험한 뒤 모두 끈다.
 # 결과·로그: $TB3_SIM_OUT (기본 ~/tb3_sim_out). 시작 전 killgz 로 ROS/Gazebo 를 모두 정리하니 띄워 둔 시뮬이 있으면 먼저 확인
 HERE=$(cd "$(dirname "$0")" && pwd)
 export TB3_SIM_OUT=${TB3_SIM_OUT:-$HOME/tb3_sim_out}; S=$TB3_SIM_OUT; mkdir -p $S
@@ -7,7 +7,9 @@ B="bash $HERE/bg.sh"
 bash $HERE/../killgz.sh | tail -1
 source /opt/ros/humble/setup.bash; cd ~/ros2_ws && colcon build --symlink-install 2>&1 | tail -1; source install/setup.bash
 export TURTLEBOT3_MODEL=waffle
-rm -f $S/ros_logs/{sim,nav,vision,mock,robot}.log $S/step6_hb.jsonl ~/.tb3/event_ids.json ~/.tb3/outbox.db*
+# event_ids.json 은 지우지 않는다: 사고 번호가 다시 0001 부터면 서버 DB 에 남은 사고와 겹쳐 409
+rm -f $S/ros_logs/{sim,nav,vision,robot}.log ~/.tb3/outbox.db*
+bash $HERE/../server/server.sh start || exit 1
 $B start sim ros2 launch tb3_home sim_home.launch.py gui:=false
 for i in $(seq 1 70); do grep -qE "Spawn status|Spawn service failed" $S/ros_logs/sim.log 2>/dev/null && break; sleep 2; done
 sleep 3
@@ -22,10 +24,8 @@ for i in $(seq 1 60); do grep -q "person_observation" $S/ros_logs/vision.log 2>/
 # 영상: MediaMTX 가 있으면 띄운다 (tools/sim/install_stream_tools.sh). API :9997 로 경로 확인
 MEDIAMTX=${MEDIAMTX:-$HOME/tb3_tools/mediamtx}
 if [ -x $MEDIAMTX ]; then MTX_API=yes $B start mtx $MEDIAMTX $HOME/tb3_tools/mediamtx.yml; else echo "MediaMTX 없음 → 영상 시험 생략"; fi
-rm -rf $S/captures
-$B start mock python3 -u $HERE/../../mock_server/mock_server.py --quiet 30 --log $S/step6_hb.jsonl --capture-dir $S/captures
 sleep 1
 $B start robot ros2 launch tb3_core robot.launch.py extra_params:=$HERE/sim_overrides.yaml
 python3 -u $HERE/step6_sim_test.py $1
-$B stop robot >/dev/null; $B stop mtx >/dev/null 2>&1; $B stop mock >/dev/null; $B stop vision >/dev/null; $B stop nav >/dev/null; $B stop sim >/dev/null
+$B stop robot >/dev/null; $B stop mtx >/dev/null 2>&1; bash $HERE/../server/server.sh stop; $B stop vision >/dev/null; $B stop nav >/dev/null; $B stop sim >/dev/null
 bash $HERE/../killgz.sh | tail -1

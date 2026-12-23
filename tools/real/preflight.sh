@@ -19,7 +19,7 @@ EXP=${EXPECT_DOMAIN:-15}
   || say FAIL ROS_DOMAIN_ID "지금 '${ROS_DOMAIN_ID:-없음(0)}', 기대 $EXP (Pi 와 같아야 함, ~/.bashrc)"
 [ "${ROS_LOCALHOST_ONLY:-0}" = 1 ] && say FAIL ROS_LOCALHOST_ONLY "1 이면 Pi 토픽이 안 보임" || say OK ROS_LOCALHOST_ONLY "${ROS_LOCALHOST_ONLY:-0}"
 say OK RMW "${RMW_IMPLEMENTATION:-기본(fastrtps)} (Pi 와 같은지 확인)"
-[ -n "$TB3_SERVER_TOKEN" ] && say OK TB3_SERVER_TOKEN "설정됨" || say WARN TB3_SERVER_TOKEN "없음 → robot.yaml token(dev-token) 사용. bashrc_snippet.sh 확인"
+[ -n "$TB3_SERVER_TOKEN" ] && say OK TB3_SERVER_TOKEN "설정됨" || say WARN TB3_SERVER_TOKEN "없음 → robot.yaml 의 개발용 토큰 사용 (서버 토큰을 바꿨으면 bashrc_snippet.sh 확인)"
 for f in $HOME/tb3_tools/mediamtx $HOME/tb3_tools/ffmpeg; do [ -x $f ] && say OK "$(basename $f)" "$f" || say WARN "$(basename $f)" "없음 → 응급 영상 송출 불가"; done
 M=$(grep -oP "^\s*model:\s*\K\S+" $REPO/ros2_ws/src/tb3_vision/config/vision.yaml | head -1); M=${M/#\~/$HOME}
 [ -f "$M" ] && say OK "YOLO 모델" "$M" || say FAIL "YOLO 모델" "없음: $M"

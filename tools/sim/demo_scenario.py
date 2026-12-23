@@ -16,9 +16,9 @@ import sys
 import threading
 import time
 import urllib.request
-import uuid
 
 from floor_report import floor_report, open_watch
+from wake_replay import replay
 
 import rclpy
 from rclpy.node import Node
@@ -29,8 +29,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location('s5', os.path.join(HERE, 'step5_sim_test.py'))
 s5 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(s5)
-say, post, hb, events, wait, spawn, delete, end_emergency = (
-    s5.say, s5.post, s5.hb, s5.events, s5.wait, s5.spawn, s5.delete, s5.end_emergency)
+say, command, hb, events, wait, spawn, delete, end_emergency = (
+    s5.say, s5.command, s5.hb, s5.events, s5.wait, s5.spawn, s5.delete, s5.end_emergency)
 
 # 장면 배치 (시뮬 아레나 좌표, m). 실물은 12/21 에 잰 좌표로 바꾼다
 B_FIGURE = ('lying_side', 1.85, -0.45, 3.1416)       # 침실 바닥 (침대 밖)
@@ -194,8 +194,7 @@ def dock_scene():
         time.sleep(left)
     spawn(*A_FIGURE)
     n0 = len(events())
-    post('/mock/command', {'command': 'simulate_mmwave', 'parameters': {'x': A_COORD[0], 'y': A_COORD[1]},
-                           'ttl': 30})
+    command('simulate_mmwave', {'x': A_COORD[0], 'y': A_COORD[1]})
     left = wait(lambda: hb() and not hb()['docked'] and hb()['mode'] == 'emergency', 15, step=0.5)
     caption(f'좌표 수신 → HOME 에서 후진 이탈 {"OK" if left else "NG"} → 출동')
     ok = emergency_part('dock', n0, 15, 'arrived')
@@ -228,8 +227,7 @@ def occluded_scene():
         caption('책장 뒤 바닥에 인형 배치 · 로봇 카메라로 직접 탐색')
         pause('mmWave 모의 좌표 출동')
         n0 = len(events())
-        post('/mock/command', {'command': 'simulate_mmwave',
-             'parameters': {'x': A_COORD[0], 'y': A_COORD[1]}, 'ttl': 30})
+        command('simulate_mmwave', {'x': A_COORD[0], 'y': A_COORD[1]})
         ok = emergency_part('occluded', n0, 20, 'arrived', evidence)
     finally:
         for name in reversed(models):
@@ -257,7 +255,7 @@ def med_scene():
     n0 = len(events())
     sp0, pi0 = WATCH.speech_mark(), len(pi_lines())
     spawn(*MED_FIGURE)
-    c1 = post('/mock/command', {'command': 'deliver_medication', 'ttl': 30})
+    c1 = command('medication_reminder')
     cid1 = c1['command_id']
     g1 = wait(lambda: (h := hb()) and not h.get('docked') and h['mode'] == 'idle'
               and h.get('medication') == {'command_id': cid1, 'state': 'delivering'}, 25, step=0.5)
@@ -282,7 +280,7 @@ def med_scene():
 
     caption('복약 배달 2 · 자리에 사람이 없음: 제자리 360° 확인 후 person_not_seen 보고 및 복귀(응급 아님)')
     t2 = time.monotonic()
-    c2 = post('/mock/command', {'command': 'deliver_medication', 'ttl': 30})
+    c2 = command('medication_reminder')
     cid2 = c2['command_id']
     g2 = wait(lambda: (h := hb()) and not h.get('docked') and h['mode'] == 'idle'
               and h.get('medication') == {'command_id': cid2, 'state': 'delivering'}, 25, step=0.5)
@@ -339,8 +337,7 @@ def demo2a():
     spawn(*A_FIGURE)
     n0 = len(events())
     sp0, pi0 = WATCH.speech_mark(), len(pi_lines())
-    post('/mock/command', {'command': 'simulate_mmwave', 'parameters': {'x': A_COORD[0], 'y': A_COORD[1]},
-                           'ttl': 30})
+    command('simulate_mmwave', {'x': A_COORD[0], 'y': A_COORD[1]})
     caption(f'좌표 ({A_COORD[0]}, {A_COORD[1]}) 수신 → 순찰 멈춤 → 0.7m 접근점으로 이동해 사람 확인')
     ok = emergency_part('2A', n0, 15, 'arrived')
     sp_disp = [m for m in WATCH.speech_since(sp0) if m == 'dispatch_notice']
@@ -422,22 +419,21 @@ def check_scene(scene):
         spawn(*fig)
     n0 = len(events())
     if scene == tag:
-        post('/mock/command', {'command': 'check_resident', 'ttl': 30})
+        command('check_resident')
     else:
         with open(os.path.join(HERE, 'wake_demo.json'), encoding='utf-8') as f:
-            data = json.load(f)
-        result = post('/mock/wake', dict(data, run_id=uuid.uuid4().hex))
+            result = replay(json.load(f))
         eligible = result['first_eligible'] or '오전 중 없음'
         caption(f"평균 기상 {result['mean']} · 표준편차 {result['std_min']}분 · 출동 가능 시각 {eligible}")
         for frame in result['frames']:
             label = {'waiting': '관찰 중', 'awake': '활동 확인', 'delayed': '기상 지연 의심'}[frame['state']]
             caption(f"{frame['time']} · 평균 대비 {frame['delay_min']:+}분 · {label}")
-        if not result['command_id']:
+        if not result['dispatch']:
             say('출동 조건 미충족 · 출동 장면 NG')
             RESULT[scene] = False
             delete()
             return
-        caption(f"상태 확인 출동 요청 {result['command_id']}")
+        caption(f"상태 확인 출동 요청 {command('check_resident')['command_id']}")
     st = wait(lambda: [e for e in events()[n0:] if e['type'] == 'emergency_started'], 15, step=0.5)
     if not st:
         say(f'{scene} emergency_started 없음 NG')
@@ -497,7 +493,7 @@ def main():
         try:
             h = hb()                     # 순찰 운영은 patrol 이 될 때, 독 운영은 docked 가 될 때 (NAV2 준비 전엔 둘 다 idle)
             return h and (h['mode'] == 'patrol' or h.get('docked'))
-        except OSError:                  # Mock 서버가 아직 안 뜸 (demo.sh up 진행 중)
+        except OSError:                  # 서버가 아직 안 뜸 (demo.sh up 진행 중)
             return False
     if not ready():
         say('로봇 순찰 시작(독 운영이면 독 정차)을 기다리는 중... (demo.sh up 이 끝나야 함, 최대 4분)')

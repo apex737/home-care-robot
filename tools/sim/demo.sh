@@ -1,7 +1,7 @@
 #!/bin/bash
 # Step 5 시연 (WSL, 화면 있음). Gazebo + RViz + 로봇 카메라 판정 화면을 띄우고 장면을 하나씩 건다.
 #
-#   bash tools/sim/demo.sh up              # 전부 띄우기 (Gazebo GUI, RViz, 판정 화면, NAV2, 비전, Mock 서버, MediaMTX, 로봇)
+#   bash tools/sim/demo.sh up              # 전부 띄우기 (Gazebo GUI, RViz, 판정 화면, NAV2, 비전, 관제 서버, MediaMTX, 로봇)
 #                                          #   DEMO_GUI=false 면 화면 없이 (리허설 확인용)
 #   bash tools/sim/demo.sh scenario [1,2B,2A]  # 데모 1·2 자동 진행 + 자막 (step/demo_scenario.md)
 #   bash tools/sim/demo.sh watch           # 응급 영상 보기 (MediaMTX 경로를 ffplay 대신 브라우저로: 주소 출력)
@@ -24,7 +24,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 export TB3_SIM_OUT=${TB3_SIM_OUT:-$HOME/tb3_sim_out}; S=$TB3_SIM_OUT; mkdir -p $S
 B="bash $HERE/bg.sh"
 source /opt/ros/humble/setup.bash; source ~/ros2_ws/install/setup.bash; export TURTLEBOT3_MODEL=waffle
-MOCK=http://127.0.0.1:8080
+API="python3 $HERE/../server/client.py"
 
 figure() {   # pose x y yaw [z]
   ros2 service call /delete_entity gazebo_msgs/srv/DeleteEntity "{name: figure}" >/dev/null 2>&1
@@ -37,8 +37,8 @@ case "$1" in
     bash $HERE/../killgz.sh | tail -1
     (cd ~/ros2_ws && colcon build --symlink-install 2>&1 | tail -1)
     G=${DEMO_GUI:-true}
-    # event_ids.json 은 지우지 않는다: 번호가 계속 올라가야 관제(Mock)에 남은 예전 사고와 안 겹침
-    rm -f $S/ros_logs/{sim,nav,vision,mock,robot,pi,view,mtx}.log ~/.tb3/outbox.db*
+    # event_ids.json 은 지우지 않는다: 번호가 계속 올라가야 관제 서버 DB에 남은 예전 사고와 안 겹침
+    rm -f $S/ros_logs/{sim,nav,vision,robot,pi,view,mtx}.log ~/.tb3/outbox.db*
     $B start sim ros2 launch tb3_home sim_home.launch.py gui:=$G
     for i in $(seq 1 70); do grep -qE "Spawn status|Spawn service failed" $S/ros_logs/sim.log 2>/dev/null && break; sleep 2; done
     sleep 3
@@ -50,7 +50,7 @@ case "$1" in
     for i in $(seq 1 60); do grep -q "person_observation" $S/ros_logs/vision.log 2>/dev/null && break; sleep 2; done
     [ "$G" = true ] && $B start view ros2 run rqt_image_view rqt_image_view /vision/annotated/compressed
     [ -x $HOME/tb3_tools/mediamtx ] && $B start mtx $HOME/tb3_tools/mediamtx $HOME/tb3_tools/mediamtx.yml
-    $B start mock python3 -u $HERE/../../mock_server/mock_server.py --quiet 30
+    bash $HERE/../server/server.sh start || echo '경고: 관제 서버 없이 계속'
     sleep 1
     # sim_overrides: 해제한 자리 무시 60초 (기본 1800초면 같은 자리 재촬영이 30분 동안 안 됨)
     # DEMO_IDLE=dock: 평소 독 대기 운영 (sim_overrides_dock.yaml 이 idle_behavior 를 덮어씀)
@@ -67,9 +67,9 @@ case "$1" in
   headon) figure lying_side -0.75 0.0 0.0 ;;
   bed)    figure lying_side 1.775 0.70 1.5708 0.15 ;;
   clear)  ros2 service call /delete_entity gazebo_msgs/srv/DeleteEntity "{name: figure}" >/dev/null 2>&1; echo "치움" ;;
-  mmwave) curl -s -X POST $MOCK/mock/command -d "{\"command\":\"simulate_mmwave\",\"parameters\":{\"x\":${2:-1.5},\"y\":${3:-0.0}},\"ttl\":30}"; echo ;;
-  end)    curl -s -X POST $MOCK/mock/command -d '{"command":"end_emergency","event_id":"current","ttl":30}'; echo ;;
+  mmwave) $API mmwave ${2:-1.5} ${3:-0.0} ;;
+  end)    $API end ;;
   log)    tail -n 30 -f $S/ros_logs/robot.log | grep --line-buffered -E "경로|정책|응급|명령|순찰" | sed -u 's/.*\[tb3_robot\]: //' ;;
-  down)   for n in pi robot mock mtx view vision nav sim; do $B stop $n >/dev/null 2>&1; done; bash $HERE/../killgz.sh | tail -1 ;;
+  down)   for n in pi robot mtx view vision nav sim; do $B stop $n >/dev/null 2>&1; done; bash $HERE/../server/server.sh stop; bash $HERE/../killgz.sh | tail -1 ;;
   *)      sed -n '2,15p' "$0" ;;
 esac

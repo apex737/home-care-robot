@@ -14,8 +14,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location('s5', os.path.join(HERE, '..', 'step5_sim_test.py'))
 s5 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(s5)
-say, post, hb, events, wait, spawn, delete, end_emergency, log_lines = (
-    s5.say, s5.post, s5.hb, s5.events, s5.wait, s5.spawn, s5.delete, s5.end_emergency, s5.log_lines)
+say, command, hb, events, wait, spawn, delete, end_emergency, log_lines = (
+    s5.say, s5.command, s5.hb, s5.events, s5.wait, s5.spawn, s5.delete, s5.end_emergency, s5.log_lines)
 PERSON = ('lying_side', 1.45, -0.35, 0.0)     # 침실 바닥 (침대 밖)
 CMD = (1.55, -0.45)                           # mmWave 좌표 (약 0.14m 어긋남)
 RESULT = {}
@@ -26,10 +26,10 @@ def bg(*args):
 
 
 def start_robot(overrides):
+    t0 = time.time()                      # 서버에 남은 이전 로봇의 heartbeat 와 구분
     bg('start', 'robot', 'ros2', 'launch', 'tb3_core', 'robot.launch.py',
        'extra_params:=' + os.path.join(HERE, overrides))
-    old = (hb() or {}).get('boot_id')     # Mock 에 남은 이전 로봇의 heartbeat 와 구분
-    return wait(lambda: hb() and hb()['boot_id'] != old and hb()['mode'] == 'patrol', 120, step=1.0)
+    return wait(lambda: hb() and hb()['ts'] > t0 + 3 and hb()['mode'] == 'patrol', 120, step=1.0)
 
 
 def scene(tag, overrides, want_found):
@@ -41,7 +41,7 @@ def scene(tag, overrides, want_found):
         f'{h and h["modules"].get("pose_detection")}')
     n0 = len(events())
     spawn(*PERSON)
-    post('/mock/command', {'command': 'simulate_mmwave', 'parameters': {'x': CMD[0], 'y': CMD[1]}, 'ttl': 30})
+    command('simulate_mmwave', {'x': CMD[0], 'y': CMD[1]})
     st = wait(lambda: [e for e in events()[n0:] if e['type'] == 'emergency_started'], 10)
     eid = st and st[0]['event_id']
     res = wait(lambda: [e for e in events()[n0:] if e.get('event_id') == eid and

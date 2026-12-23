@@ -1,14 +1,14 @@
 # 로봇 ↔ API 서버 통신 인터페이스 명세서 (최신 구현 기준)
 
 > **기준일**: 2026-12-23 (12/23 추가: mmWave 센서 TCP 소켓 8절, VLM 확인 사진 meta)  
-> **대상**: 백엔드 API 서버 / 관제 프론트엔드 담당자 (현재 Mock 서버로 검증 완료된 로봇 측 실제 구현 기준)  
-> **기준 코드**: `ros2_ws/src/tb3_core/tb3_core/` (`robot_node.py`, `http_sender.py`, `heartbeat.py`, `events.py`, `captures.py`, `emergency.py`, `medication.py`, `outbox.py`, `streamer.py`, `mmwave_link.py`), `mock_server/mock_server.py`, `tools/real/demo_real.yaml`, `tools/real/up.sh`
+> **대상**: 백엔드 API 서버 / 관제 프론트엔드 담당자 (로봇 측 실제 구현 기준. 실제 서버와의 통신은 `tools/server/contract_test.py` 로 확인)  
+> **기준 코드**: `ros2_ws/src/tb3_core/tb3_core/` (`robot_node.py`, `http_sender.py`, `heartbeat.py`, `events.py`, `captures.py`, `emergency.py`, `medication.py`, `outbox.py`, `streamer.py`, `mmwave_link.py`), `homecare_system/server/`, `tools/real/demo_real.yaml`, `tools/real/up.sh`
 
 ---
 
 ## 1. 전체 구조 및 엔드포인트 요약
 
-로봇(`tb3_robot`)은 서버로 **3개의 HTTP POST API**만 호출합니다. (Mock 서버의 `/mock/*` 경로는 시험 스크립트 전용이며 로봇은 호출하지 않습니다.)  
+로봇(`tb3_robot`)은 서버로 **3개의 HTTP POST API**만 호출합니다.  
 이와 별도로 로봇 노트북은 **mmWave 센서가 낙상 좌표를 바로 보내는 TCP 소켓(포트 9100)** 을 엽니다(8절). API 서버는 이 소켓에 관여하지 않고, 결과는 기존 `events`(`source="mmwave"`)로 받습니다.  
 실시간 영상은 API 서버를 거치지 않고 로봇 노트북의 **MediaMTX(WebRTC)** 로 중계하며, 관제 화면은 이벤트의 `detail.stream_id`를 받아 직접 재생합니다.
 
@@ -385,7 +385,7 @@
 
 ---
 
-## 7. Mock 서버 → 실서버 전환 체크리스트
+## 7. 다른 PC 의 서버에 붙일 때 체크리스트
 
 1. **로봇 노트북 설정 (`~/tb3_demo/robot_demo.yaml`)**:
    ```yaml
@@ -394,7 +394,7 @@
        server_url: http://<실서버IP>:<포트>
        idle_behavior: dock
    ```
-   - `tools/real/up.sh` 실행 시 `robot_demo.yaml`이 마지막에 덮어써지므로 로컬 Mock(`127.0.0.1:8080`) 대신 실서버로 연결됩니다.
+   - `tools/real/up.sh` 실행 시 `robot_demo.yaml`이 마지막에 덮어써지므로 이 PC 의 서버(`127.0.0.1:8080`) 대신 그 서버로 연결됩니다.
 2. **인증 토큰**: 로봇 노트북 환경변수 `export TB3_SERVER_TOKEN=<실서버토큰>` 설정 (예: `dev-tb3-01-token`).
 3. **시계 동기화**: 로봇 노트북과 실서버 모두 NTP 동기화 확인 (`bash tools/real/preflight.sh`로 서버 연결·시계 오차 자동 점검 가능).
 4. **영상 중계**: 관제 서버 설정에 로봇 노트북 IP 등록(`http://<로봇노트북IP>:8889/<stream_id>`), 로봇 노트북 방화벽 `8889/tcp`, `8189/udp` 허용.

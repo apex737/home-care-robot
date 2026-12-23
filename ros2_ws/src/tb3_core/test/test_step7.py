@@ -1,4 +1,4 @@
-"""Step 7 단위 시험: SQLite 재전송 큐(Outbox), 서버 끊김·ACK 유실·로봇 재시작·서버 재시작 (Mock 서버 장애 주입).
+"""Step 7 단위 시험: SQLite 재전송 큐(Outbox), 서버 끊김·ACK 유실·로봇 재시작·서버 재시작 (서버 대역 robot_api_stub 장애 주입).
 
     cd ros2_ws/src/tb3_core && python -m pytest -q test
 """
@@ -20,7 +20,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..',
 
 
 def _load_mock(state_file=None):
-    spec = importlib.util.spec_from_file_location('mock_server_s7', os.path.join(ROOT, 'mock_server', 'mock_server.py'))
+    spec = importlib.util.spec_from_file_location('robot_api_stub_s7', os.path.join(os.path.dirname(__file__), 'robot_api_stub.py'))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     m.ARGS = type('A', (), {'token': 'dev-token', 'delay': 0.0, 'log': None, 'capture_dir': None, 'quiet': 0,

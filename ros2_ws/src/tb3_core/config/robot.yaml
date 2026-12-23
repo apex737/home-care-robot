@@ -5,8 +5,8 @@ tb3_robot:
     robot_id: tb3-01
     map_id: home-01
     timezone: Asia/Seoul
-    server_url: http://127.0.0.1:8080      # Mock 서버(같은 PC). 실서버: http://<서버 IP>:<포트>
-    token: dev-token                       # TB3_SERVER_TOKEN 이 있으면 그 값을 씀
+    server_url: http://127.0.0.1:8080      # 같은 PC 의 관제 서버(tools/server/server.sh). 다른 PC: http://<서버 IP>:8080
+    token: dev-tb3-01-token                # 개발용 (homecare_system/infra/db/init/02_seed.sql). TB3_SERVER_TOKEN 이 있으면 그 값을 씀
     heartbeat_period: 1.0                  # 초 (명세: 1~2초)
     http_timeout: 1.0                      # 초. 주기보다 길면 다음 heartbeat 가 밀림
 

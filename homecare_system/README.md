@@ -1,5 +1,7 @@
 # 홈케어 로봇 통합 관제 시스템
 
+> `qkswj1248/homecare-robot-system` 의 `main`(a69acdd)을 기록째 합친 폴더다. 로봇 코드는 이 저장소의 `ros2_ws/`, 로봇 노트북에서 이 서버를 켜는 방법은 [`tools/server`](../tools/server/README.md).
+
 | 폴더 | 내용 | 담당 |
 |---|---|---|
 | `server/` | Spring Boot 서버 (로봇 3개·약품 2개 API, 명령, SSE, 스케줄러) | 서버·약품 |
