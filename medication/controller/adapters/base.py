@@ -88,7 +88,8 @@ class VisionAdapter(Device):
 class DobotAdapter(Device):
     def connect(self) -> ActionResult: raise NotImplementedError
     def home(self) -> ActionResult: raise NotImplementedError
-    def pick_from_conveyor_end(self) -> ActionResult: raise NotImplementedError
+    def pick_from_conveyor_end(self, offset_mm=(0.0, 0.0)) -> ActionResult:   # offset: 재시도 때 (dx, dy) mm
+        raise NotImplementedError
     def place_into_robot_basket(self) -> ActionResult: raise NotImplementedError    # 놓고 홈 복귀까지
 
     def release(self) -> ActionResult:          # 흡착 끄기 / 집게 열기 (집기 실패 뒤). 기본: 할 일 없음

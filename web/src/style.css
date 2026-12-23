@@ -226,3 +226,10 @@ input { font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-r
 .pipeline li.failed span { color: var(--danger); }
 button.abort { margin-left: auto; color: var(--danger); border-color: var(--danger); font-weight: 600; padding: 4px 12px; font-size: 13px; }
 button.abort:hover:not(:disabled) { background: #fdecea; }
+
+/* 실물 지도(SLAM)를 배경에 깔고, 방은 반투명하게 겹친다 */
+.floormap svg image.slam { image-rendering: pixelated; opacity: 0.9; }
+.floormap .room { fill: #f7f8fa; fill-opacity: 0.25; stroke: #9aa3b2; stroke-width: 1.5; stroke-dasharray: 6 4; }
+.floormap .room.current { fill: #cfdcf7; fill-opacity: 0.45; }
+.floormap .room.incident { fill: #fbc9c3; fill-opacity: 0.5; stroke: var(--danger); stroke-width: 3; stroke-dasharray: none; }
+.floormap .room-name { font-size: 14px; }

@@ -1,15 +1,23 @@
 <script setup>
 import { computed } from 'vue'
 import { state } from '../store'
-import { FLOORPLAN } from '../floorplan'
+import { FLOORPLAN, MAP_IMAGE } from '../floorplan'
 
 const S = 100 // 1m = 100 SVG 단위
-const PAD = 0.4
+const PAD = 0.25
 
 const bounds = computed(() => {
   const xs = FLOORPLAN.rooms.flatMap((r) => [r.x, r.x + r.w])
   const ys = FLOORPLAN.rooms.flatMap((r) => [r.y, r.y + r.h])
   return { minX: Math.min(...xs) - PAD, maxX: Math.max(...xs) + PAD, minY: Math.min(...ys) - PAD, maxY: Math.max(...ys) + PAD }
+})
+// 실제 지도(SLAM) 그림: 왼쪽 아래가 origin, 한 칸 = resolution m
+const mapImg = computed(() => {
+  const M = MAP_IMAGE
+  if (!M) return null
+  const w = M.width * M.resolution
+  const h = M.height * M.resolution
+  return { x: px(M.origin.x), y: py(M.origin.y + h), w: w * S, h: h * S }
 })
 const viewBox = computed(() => {
   const b = bounds.value
@@ -44,9 +52,13 @@ const incidentRoom = computed(() => (inc.value && inc.value.status !== 'resolved
   <section class="card floormap">
     <header>
       <h2>평면도</h2>
-      <span class="muted small">map {{ FLOORPLAN.mapId }} · 임시 배치</span>
+      <span class="muted small">map {{ FLOORPLAN.mapId }} · 실물 지도 12/22</span>
     </header>
     <svg :viewBox="viewBox" role="img" aria-label="평면도: 로봇 위치와 사고 위치">
+      <image
+        v-if="mapImg" class="slam" :href="MAP_IMAGE.src"
+        :x="mapImg.x" :y="mapImg.y" :width="mapImg.w" :height="mapImg.h" preserveAspectRatio="none"
+      />
       <g v-for="room in FLOORPLAN.rooms" :key="room.id">
         <rect
           class="room"
@@ -81,8 +93,8 @@ const incidentRoom = computed(() => (inc.value && inc.value.status !== 'resolved
       <span><i class="dot robot" /> 로봇(선: 바라보는 방향)</span>
       <span><i class="dot target" /> 사고 대상 좌표(경로 A)</span>
       <span><i class="sq incident" /> 사고 발생 방(경로 B)</span>
-      <span><i class="sq rest" /> 누워도 되는 구역</span>
-      <span><i class="sq spot" /> HOME · 할머니 자리</span>
+      <span v-if="FLOORPLAN.restZones.length"><i class="sq rest" /> 누워도 되는 구역</span>
+      <span><i class="sq spot" /> {{ FLOORPLAN.spots.map((p) => p.name).join(' · ') }}</span>
     </div>
   </section>
 </template>

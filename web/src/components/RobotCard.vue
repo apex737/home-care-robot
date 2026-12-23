@@ -24,6 +24,7 @@ function personText(p) {
 }
 
 function mmwave() {
+  if (!MMWAVE_TARGET) return
   sendCommand(r.value.robot_id, { command: 'simulate_mmwave', parameters: { ...MMWAVE_TARGET } })
 }
 
@@ -65,8 +66,12 @@ function checkResident() {
       <button :disabled="inEmergency" :title="inEmergency ? '응급 중에는 로봇이 거절합니다' : ''" @click="checkResident">
         활동 미감지 출동
       </button>
-      <button :disabled="inEmergency" :title="inEmergency ? '응급 중에는 로봇이 거절합니다' : ''" @click="mmwave">
-        mmWave 좌표 출동 ({{ MMWAVE_TARGET.x }}, {{ MMWAVE_TARGET.y }})
+      <button
+        :disabled="inEmergency || !MMWAVE_TARGET"
+        :title="!MMWAVE_TARGET ? '실물 지도의 인형 좌표가 아직 없습니다 (floorplan.js MMWAVE_TARGET)' : inEmergency ? '응급 중에는 로봇이 거절합니다' : ''"
+        @click="mmwave"
+      >
+        mmWave 좌표 출동{{ MMWAVE_TARGET ? ` (${MMWAVE_TARGET.x}, ${MMWAVE_TARGET.y})` : ' (좌표 미설정)' }}
       </button>
     </div>
   </section>

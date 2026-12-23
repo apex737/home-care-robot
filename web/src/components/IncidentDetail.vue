@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { state, changeStatus, sendCommand } from '../store'
 import {
-  ABNORMAL, CAPTURE_REASON, EVENT_TYPE, EVIDENCE_KEY, SEVERITY, SOURCE, STATUS, SURFACE, fmtDateTime, fmtTime, label,
+  ABNORMAL, CAPTURE_REASON, EVENT_TYPE, EVIDENCE_KEY, SEVERITY, SOURCE, STATUS, SURFACE, fmtDateTime, fmtTime, label, placeName,
 } from '../labels'
 
 const d = computed(() => state.detail)
@@ -12,7 +12,7 @@ const isPathA = computed(() => ['mmwave', 'simulation'].includes(inc.value?.sour
 const streamUrl = computed(() => {
   const base = state.config?.stream_base_url
   const id = inc.value?.stream_id
-  return base && id && !inc.value.robot_ended_at ? `${base}/${encodeURIComponent(id)}` : null
+  return base && id && !inc.value.robot_ended_at ? `${base.replace(/\/+$/, "")}/${encodeURIComponent(id)}/` : null
 })
 
 /** 순번 1..최대 를 모두 그리고, 빠진 순번은 빈 칸으로 */
@@ -42,13 +42,13 @@ function summary(m) {
   if (p.evidence?.surface && m.type === 'person_found') parts.unshift(label(SURFACE, p.evidence.surface))
   if (m.type === 'capture_done') parts.push(`사진 ${d.total ?? d.count ?? '?'}장${d.reason ? ` (${label(CAPTURE_REASON, d.reason)})` : ''}`)
   if (m.type === 'person_not_found') {
-    if (d.checked_rooms) parts.push(`둘러본 방: ${d.checked_rooms.join(', ')}`)
+    if (d.checked_rooms) parts.push(`둘러본 곳: ${d.checked_rooms.map(placeName).join(', ')}`)
     if (d.reason === 'too_dark') parts.push('어두워서 확인 불가')
   }
   if (d.reason === 'robot_restarted') parts.push('로봇 재시작 후 이어 감')
   if (d.reason === 'robot_restarted_stale') parts.push('재시작 시 오래된 응급이라 로봇이 종료')
   if (d.stream_id) parts.push('영상 시작')
-  if (p.room) parts.push(`로봇 위치 ${p.room}`)
+  if (p.room) parts.push(`로봇 위치 ${placeName(p.room)}`)
   return parts.join(' · ')
 }
 
@@ -79,7 +79,7 @@ function release() {
         <div>
           <dt>위치</dt>
           <dd v-if="isPathA">대상 좌표 ({{ inc.target_x }}, {{ inc.target_y }})</dd>
-          <dd v-else>{{ inc.room ?? '-' }}</dd>
+          <dd v-else>{{ inc.room ? placeName(inc.room) : '-' }}</dd>
         </div>
         <div><dt>발생</dt><dd>{{ fmtDateTime(inc.started_at) }}</dd></div>
         <div>

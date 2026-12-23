@@ -134,9 +134,12 @@ class RealDobot(DobotAdapter):
         return ok("홈")
 
     @guarded("dobot_error")
-    def pick_from_conveyor_end(self):
+    def pick_from_conveyor_end(self, offset_mm=(0.0, 0.0)):
+        """끝단 위 → 수직으로 내려가 흡착 → 위로. offset_mm = 저장한 conveyor_end에서 (dx, dy) — 재시도용."""
         from drivers.dobot_magician import MODE_MOVJ, MODE_MOVL
         (p,) = self._need("conveyor_end")
+        dx, dy = (float(v) for v in offset_mm)
+        p = [p[0] + dx, p[1] + dy, p[2], p[3]]
         if self._holding():
             return fail("dobot_error", "흡착/집게가 이미 쥔 상태 — 무언가 들고 있는지 확인")
         self.bot.move(self._above(p), MODE_MOVJ, self.timeout)
@@ -146,7 +149,8 @@ class RealDobot(DobotAdapter):
         self._grab()
         time.sleep(float(self.cfg.get("suction_settle_s", 0.6)))
         self.bot.move(self._above(p), MODE_MOVL, self.timeout)
-        return ok("끝단에서 흡착 (실제로 잡혔는지는 카메라가 확인)")
+        return ok("끝단에서 흡착 (실제로 잡혔는지는 카메라가 확인)"
+                  + (f" — 위치 보정 ({dx:+.0f}, {dy:+.0f})mm" if dx or dy else ""))
 
     @guarded("dobot_error")
     def release(self):

@@ -39,13 +39,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
-# 데모 무대 (12/15 인계, 시뮬레이션 기준) — map 좌표 m
-ROOMS = {"living": (-1.0, -1.0, 0.8, 1.0), "bedroom": (0.8, -1.0, 2.0, 1.0)}   # x1, y1, x2, y2
-HOME_POSE = (-0.40, -0.75, -1.57, "living")          # 벽 마커 앞에 벽을 보고 섬
-MED_SPOT_POSE = (-0.60, -0.10, 1.57, "living")       # 할머니 자리 (-0.60, 0.60) 0.7m 앞
-LOOK_POSES = [(-0.10, 0.00, 0.0, "living"), (1.40, 0.00, 0.0, "bedroom")]
-FLOOR_PERSON = (1.40, -0.40)                         # 침대 옆 바닥의 사람
-MMWAVE_DEFAULT = (-0.50, 0.50)
+# 데모 무대 (12/22 실물 지도 real-home) — map 좌표 m. 관제 web/src/floorplan.js 와 같은 값
+ROOMS = {"bedroom": (-2.35, -1.2, -1.465, 0.2), "living": (-1.465, -1.2, 0.23, 0.2)}   # x1, y1, x2, y2
+HOME_POSE = (0.185, -0.17, 0.0, "living")            # 오른쪽 벽을 보고 섬 (로봇 명세 docked 예시)
+MED_SPOT_POSE = (-0.60, -0.60, 3.14, "living")       # 할머니 자리 앞 (임시 — rooms 파일 med_spot 받으면 교체)
+LOOK_POSES = [(-0.60, -0.50, 3.14, "living"), (-1.90, -0.50, 3.14, "bedroom")]
+FLOOR_PERSON = (-1.90, -0.95)                        # 침실 바닥의 사람 (임시)
+MMWAVE_DEFAULT = (-1.90, -0.95)   # 관제 버튼 좌표가 정해지면 같게
 
 RETRY_DROP = {400, 401, 403, 409}
 CAPTURE_RETRY_SECONDS = 30
@@ -425,7 +425,8 @@ class MockRobot:
         if not self.start_emergency(source="simulation", severity="suspected", abnormal_type="fall_suspected",
                                     target={"x": x, "y": y}, evidence=None, detail=None):
             return
-        self.move_to((x - 0.7, y, 0.0, room_of(x - 0.7, y) or room_of(x, y)), 3.0)
+        ax, yaw = (x - 0.7, 0.0) if room_of(x - 0.7, y) else (x + 0.7, 3.14)   # 지도 안쪽 접근점
+        self.move_to((ax, y, yaw, room_of(ax, y) or room_of(x, y)), 3.0)
         self.emit("arrived", detail={"stream_id": self.event_id})
         self.wait(1.0)
         self.emit("person_found", evidence=self.FLOOR_EVIDENCE, detail=None)

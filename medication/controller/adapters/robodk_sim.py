@@ -747,7 +747,7 @@ class SimDobot(DobotAdapter):
         return ok("홈")
 
     @guarded("dobot_error")
-    def pick_from_conveyor_end(self):
+    def pick_from_conveyor_end(self, offset_mm=(0.0, 0.0)):
         self.w.move(self.robot, self._pose_target("conveyor_end", "Conveyor_end", True, "DB_conv_above"))
         self.w.move(self.robot, self._pose_target("conveyor_end", "Conveyor_end", False, "DB_conv"), linear=True)
         pill = self.w.pill_near(self.w.tcp_abs(self.robot), radius=float(self.w.cfg.get("grasp_radius_mm", 30)))

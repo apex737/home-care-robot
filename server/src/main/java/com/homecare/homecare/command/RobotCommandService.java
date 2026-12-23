@@ -67,6 +67,13 @@ public class RobotCommandService {
         return result.commandId();
     }
 
+    /** 아직 결과가 오지 않은(PENDING·SENT) 그 종류의 명령이 있는가 */
+    @Transactional(readOnly = true)
+    public boolean hasOpenCommand(String robotId, CommandType type) {
+        return commandRepository.existsByRobotIdAndCommandTypeAndStatusIn(robotId, type,
+                java.util.List.of(CommandStatus.PENDING, CommandStatus.SENT));
+    }
+
     /** medication_reminder 명령이 어느 약품 작업의 배달인지 (parameters.job_id). 모르면 null */
     @Transactional(readOnly = true)
     public String jobIdOfReminder(String commandId) {

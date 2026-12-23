@@ -134,3 +134,13 @@ export function fmtDateTime(iso) {
   if (!iso) return '-'
   return new Date(iso).toLocaleString('ko-KR', { hour12: false })
 }
+
+// 방·탐색 지점 이름. 로봇은 "bedroom" 같은 방 이름 말고 "bedroom:bed" 같은 세부 지점도 보낸다 (12/22 명세)
+export const ROOM_NAME = { living: '거실', bedroom: '침실', bathroom: '욕실', kitchen: '주방' }
+const SPOT_NAME = { bed: '침대' }
+export function placeName(s) {
+  if (!s) return ''
+  const [room, spot] = String(s).split(':')
+  const r = ROOM_NAME[room] ?? room
+  return spot ? `${r}(${SPOT_NAME[spot] ?? spot})` : r
+}

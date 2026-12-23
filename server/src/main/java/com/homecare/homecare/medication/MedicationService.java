@@ -344,16 +344,33 @@ public class MedicationService {
     }
 
     /**
-     * robot_dock_ready: 터틀봇이 연결돼 있고 HOME(Dobot 적재 위치)에 서 있고(docked=true) 응급이 아님.
-     * 터틀봇은 복약 배달 명령(placing/completed 뒤의 done)을 받기 전에는 HOME 을 떠나지 않는다.
+     * robot_dock_ready: 터틀봇이 연결돼 있고 HOME(Dobot 적재 위치)에 서 있고(docked=true) 응급이 아니고,
+     * 복약 배달 중이 아님. 배달 명령(MEDICATION_REMINDER)이 나가 있거나 터틀봇이 delivering 이면 곧 HOME 을 떠나므로
+     * false — 앞 작업 배달 직전에 다음 작업을 시작해 Dobot 이 약을 든 채 robot_not_ready 로 멈추는 것을 막는다.
      */
     public boolean robotDockReady() {
         return deviceRepository.findFirstByDeviceTypeAndEnabledTrueOrderByIdAsc(DeviceType.ROBOT)
                 .flatMap(robot -> statusRepository.findById(robot.getDeviceId()))
                 .map(s -> Boolean.TRUE.equals(s.getDocked())
                         && s.getConnectionState() == ConnectionState.ONLINE
-                        && !"emergency".equals(s.getMode()))
+                        && !"emergency".equals(s.getMode())
+                        && !"delivering".equals(medicationState(s.getPayload()))
+                        && !commandService.hasOpenCommand(s.getRobotId(), CommandType.MEDICATION_REMINDER))
                 .orElse(false);
+    }
+
+    /** 마지막 heartbeat 의 medication.state (없으면 null) */
+    @SuppressWarnings("unchecked")
+    private String medicationState(String payload) {
+        if (payload == null) {
+            return null;
+        }
+        try {
+            Object med = objectMapper.readValue(payload, Map.class).get("medication");
+            return med instanceof Map<?, ?> m && m.get("state") != null ? m.get("state").toString() : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     // ------------------------------------------------------------ 일정 변경

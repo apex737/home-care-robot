@@ -128,8 +128,7 @@ class JobRunner:
         self._wait_dock(i, u)
         self.r.report("placing", "dobot", "started", i, u)
         t0 = time.monotonic()
-        self._do(self.d.dobot.pick_from_conveyor_end(), "placing", "dobot", i, u)
-        self._verify_dobot_took_it(i, u)
+        self._dobot_pick_with_retry(i, u)
         if self.link.dock_ready(DOCK_FRESH_S) is not True:
             # 약을 흡착한 채 컨베이어 위에서 멈춰 있다 (흡착은 유지). 사람이 확인.
             raise JobFailed("placing", "dobot", "robot_not_ready",
@@ -172,20 +171,39 @@ class JobRunner:
                         f"{self.timeouts['robot_wait']:.0f}초 안에 터틀봇이 적재 위치에 오지 않음 — 약은 컨베이어 끝단에 있음",
                         item=i, unit=u)
 
-    def _verify_dobot_took_it(self, i, u):
-        """흡착은 실제로 잡았는지 알 수 없다 → 집은 뒤 D435i로 끝단이 비었는지 본다 (판단 불가면 통과)."""
+    def _dobot_took_it(self):
+        """흡착은 실제로 잡았는지 알 수 없다 → 집은 뒤 D435i로 끝단이 비었는지 본다.
+        True = 가져감, False = 3번 다 끝단에 보임, None = 판단 불가(카메라 없음·꺼둠 → 가져간 것으로 봄)."""
         if not self.cfg.get("verify_dobot_pick_with_camera", True):
-            return
+            return None
         seen = []
         for _ in range(3):
             v = self.d.camera.is_present()
             if v is None:
-                return
+                return None
             seen.append(v)
             time.sleep(0.1)
-        if all(seen):
-            r = self.d.dobot.release()      # 12/22: 빈 컵으로 펌프가 계속 돌지 않게 흡착 끔 (약은 끝단에 그대로)
+        return not all(seen)
+
+    def _dobot_pick_with_retry(self, i, u):
+        """12/22: 블록이 끝단에서 조금 삐끗하게 서면 고정 좌표로는 못 집음 →
+        처음 자리에서 한 번, 못 집으면 흡착을 끄고 dobot.pick_retry_offsets_mm 만큼 옮겨 가며 다시 집는다
+        (기본: 앞뒤 ±10, 좌우 ±10 mm, Dobot 좌표). 다 실패하면 흡착을 끄고 dobot_grasp_failed."""
+        offsets = [(0.0, 0.0)] + [tuple(o) for o in (self.cfg.get("dobot", {}).get(
+            "pick_retry_offsets_mm", [[10, 0], [-10, 0], [0, 10], [0, -10]]) or [])]
+        for n, off in enumerate(offsets, 1):
+            res = self.d.dobot.pick_from_conveyor_end(off)
+            if not res.ok and res.error_code != "dobot_grasp_failed":
+                self._do(res, "placing", "dobot", i, u)          # 통신·알람·범위 밖 등은 바로 실패
+            if res.ok and self._dobot_took_it() is not False:
+                if n > 1:
+                    log.info("Dobot %d번째에 집음 (위치 보정 %s mm)", n, off)
+                return
+            r = self.d.dobot.release()      # 빈 컵으로 펌프가 계속 돌지 않게 흡착 끔 (약은 끝단에 그대로)
             if not r.ok:
                 log.warning("집기 실패 뒤 흡착 끄기 실패: %s", r.message)
-            raise JobFailed("placing", "dobot", "dobot_grasp_failed",
-                            "Dobot이 들어 올린 뒤에도 끝단에 약이 보임 (흡착 실패, 흡착은 끔)", item=i, unit=u)
+            if n < len(offsets):
+                log.warning("Dobot 집기 실패 (%d/%d) — %s mm 옮겨 다시", n, len(offsets), offsets[n])
+        raise JobFailed("placing", "dobot", "dobot_grasp_failed",
+                        f"Dobot이 {len(offsets)}번(처음 자리 + 앞뒤·좌우 보정) 집어도 끝단에 약이 보임 — 흡착은 끔",
+                        {"attempts": len(offsets)}, i, u)

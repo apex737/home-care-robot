@@ -124,7 +124,7 @@ class MockDobot(_MockBase, DobotAdapter):
     def home(self):
         return self._try("home", lambda: ok("홈"), "dobot_error")
 
-    def pick_from_conveyor_end(self):
+    def pick_from_conveyor_end(self, offset_mm=(0.0, 0.0)):
         def do():
             if self.w.conv_end is None:
                 return fail("dobot_grasp_failed", "끝단에 약 없음 (mock)")

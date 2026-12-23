@@ -27,6 +27,10 @@ public interface RobotCommandRepository extends JpaRepository<RobotCommand, Long
                                                 @Param("statuses") Collection<CommandStatus> statuses,
                                                 @Param("now") LocalDateTime now);
 
+    /** 아직 결과가 오지 않은 특정 종류의 명령이 있는가 (예: 복약 배달 명령이 나가 있는 동안 약품 적재 금지) */
+    boolean existsByRobotIdAndCommandTypeAndStatusIn(String robotId, CommandType commandType,
+                                                     Collection<CommandStatus> statuses);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select c from RobotCommand c where c.id = :id and c.robotId = :robotId")
     Optional<RobotCommand> findForUpdate(@Param("id") Long id, @Param("robotId") String robotId);

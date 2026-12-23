@@ -30,3 +30,6 @@ medication/controller/tools/logs/
 
 # SO-ARM 손목 카메라 시험 사진 (약 40MB)
 medication/soarm_wrist/steps/logs/
+
+# scripts/demo.sh 백그라운드 로그
+.demo-logs/

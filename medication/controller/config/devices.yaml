@@ -73,6 +73,7 @@ dobot:
   lift_mm: 50                         # 집기·놓기 지점 위로 이만큼 떠서 접근/이탈
   end_effector: suction               # suction(흡착컵) 또는 gripper(공압 집게)
   pick_press_mm: 4                    # conveyor_end보다 이만큼 더 내려가 흡착컵을 눌러 밀착
+  pick_retry_offsets_mm: [[10, 0], [-10, 0], [0, 10], [0, -10]]   # 못 집으면 conveyor_end에서 (dx, dy)mm 옮겨 차례로 다시 (Dobot 좌표). [] = 재시도 없음
   suction_settle_s: 0.6
   release_settle_s: 0.6
   move_timeout_s: 30
