@@ -17,7 +17,7 @@ def is_night(hour, start_hour=22, end_hour=6):
     return hour >= start_hour or hour < end_hour
 
 
-def dispatch_clip_for(source, allowed_sources=('simulation', 'activity_alarm'), clip='dispatch_notice', *, resumed=False):
+def dispatch_clip_for(source, allowed_sources=('simulation', 'mmwave', 'activity_alarm'), clip='dispatch_notice', *, resumed=False):
     """응급 시작 시 발행할 출동 음성 고지 클립 키 (interface H절).
 
     경로 A(simulation)·활동 미감지(activity_alarm) 등 설정된 출동 source 일 때만 클립 키를 돌려주고,
@@ -44,7 +44,7 @@ class Lights:
         light = self.light
         if not emergency:
             light = False
-        elif self.night_light and source == 'simulation' and (night or dark):
+        elif self.night_light and source in ('simulation', 'mmwave') and (night or dark):
             light = True
         rec = bool(emergency) if sending is None else bool(emergency and sending)
         out = []

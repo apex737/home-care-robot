@@ -58,7 +58,11 @@ tb3_robot:
     med_wait_sec: 15.0                     # 음성 안내(delivered) 뒤 약을 꺼내 가길 기다리는 시간 (s)
     med_voice_clip: med_reminder           # 사람 확인 시 발행할 복약 알림 클립 키 (tb3_pi pi_io.yaml)
     speech_topic: /tb3/speech              # 음성 클립 키 발행 토픽 (Pi 의 tb3_pi speech_node 가 재생)
-    dispatch_notice_sources: [simulation, activity_alarm]   # 출동 음성 고지를 낼 응급 source 목록 (경로 B·재시작 복구 제외)
+    dispatch_notice_sources: [simulation, mmwave, activity_alarm]   # 출동 음성 고지를 낼 응급 source 목록 (경로 B·재시작 복구 제외)
+    mmwave_socket_enabled: true    # mmWave 센서 → 로봇 TCP 소켓 (tb3_core/mmwave_link.py, 경로 A 실센서 입력)
+    mmwave_socket_host: 0.0.0.0
+    mmwave_socket_port: 9100
+    mmwave_token: ""               # 비우면 토큰 확인 안 함. env TB3_MMWAVE_TOKEN 이 우선
     dispatch_notice_clip: dispatch_notice                   # 출동 음성 고지 클립 키 (interface H절)
 
     battery_topic: /battery_state          # 실물 turtlebot3_node 가 OpenCR 전압 측정값으로 발행. 시뮬엔 없음 → battery null

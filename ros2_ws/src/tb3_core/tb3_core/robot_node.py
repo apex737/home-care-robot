@@ -57,6 +57,7 @@ from tb3_core.dock import (DockConfig, DockController, MarkerHeading, WallHeadin
                            marker_lateral_offset, sector_min, steer_w, wrap)
 from tb3_core.emergency import EmergencyConfig, EmergencyFlow, PhotoConfig, PhotoSession
 from tb3_core.medication import MedicationConfig, MedicationFlow
+from tb3_core.mmwave_link import MmwaveLink
 from tb3_core.events import EventIdGen, EventSender, Incident
 from tb3_core.outbox import Outbox
 from tb3_core.geometry import (GroundProjector, approach_candidates, nearest_turn_clear, turn_clear,  # noqa: E501
@@ -140,7 +141,12 @@ class RobotNode(Node):
         for f in fields(MedicationConfig):  # med_<이름>: 복약 배달 판단값 (tb3_core/medication.py MedicationConfig 기본값)
             p(_med_param(f.name), getattr(MedicationConfig, f.name))
         p('speech_topic', '/tb3/speech')   # 음성 클립 키 발행 토픽 (Pi 의 tb3_pi speech_node 가 재생)
-        p('dispatch_notice_sources', ['simulation', 'activity_alarm'])   # 이 source 로 응급 출동할 때 출동 음성 고지 발행
+        p('dispatch_notice_sources', ['simulation', 'mmwave', 'activity_alarm'])   # 이 source 로 응급 출동할 때 출동 음성 고지 발행
+        # mmWave 센서 → 로봇 TCP 소켓 (경로 A 실센서 입력, tb3_core/mmwave_link.py). 토큰은 env TB3_MMWAVE_TOKEN 우선
+        p('mmwave_socket_enabled', True)
+        p('mmwave_socket_host', '0.0.0.0')
+        p('mmwave_socket_port', 9100)
+        p('mmwave_token', '')
         p('dispatch_notice_clip', 'dispatch_notice')                     # 출동 음성 고지 클립 키 (interface H절)
         p('battery_topic', '/battery_state')
         p('battery_empty_v', 11.0)            # percentage 가 없을 때 전압 환산: 3S LiPo 11.1V 기준
@@ -284,6 +290,16 @@ class RobotNode(Node):
         self.events = EventSender(base + '/api/robot/events', token, self.outbox, logger=self._log_level,
                                   on_link=lambda: getattr(self, 'uploader', None) and self.uploader.wake())
         self.ids = EventIdGen(g('event_id_file'), tz=g('timezone'))
+        self.mmwave = None
+        if g('mmwave_socket_enabled'):
+            self.mmwave = MmwaveLink(g('mmwave_socket_host'), g('mmwave_socket_port'),
+                                     token=os.environ.get('TB3_MMWAVE_TOKEN', g('mmwave_token')),
+                                     logger=self.get_logger().info)
+            try:
+                self.mmwave.start()
+            except OSError as e:   # 포트가 이미 쓰이는 중 등. 소켓 없이도 나머지(데모 버튼 경로 A)는 동작
+                self.get_logger().error(f'[mmWave 소켓] {g("mmwave_socket_port")} 열기 실패: {e} → 소켓 입력 끔')
+                self.mmwave = None
 
         # 경로 B
         self.path_b = g('path_b_enabled')
@@ -1009,6 +1025,8 @@ class RobotNode(Node):
         for seq, code, data in self.sender.poll():
             if code == 200 and data is not None:
                 self.cmds.on_response(data)
+        if self.mmwave is not None:
+            self.mmwave.drain(self._mmwave_fall)
 
     # ------------------------------------------------------------------ 끼임
     def _stuck_watch(self, now):
@@ -2003,22 +2021,40 @@ class RobotNode(Node):
             return 'busy_emergency'
         return None
 
+    def _start_path_a(self, tx, ty, source, why):
+        """경로 A 시작: 순찰 중단 → emergency_started(source) → 좌표 접근점으로 출발. 못 하면 오류 코드."""
+        if self.rooms.room_of(tx, ty) is None:
+            return 'target_out_of_map'
+        if not self.nav._client.server_is_ready():
+            return 'nav2_unavailable'
+        self.nav.cancel()
+        self._start_emergency(source=source, severity='suspected', target=(tx, ty), evidence=None, why=why)
+        # 접근점 고르기·이동은 다음 tick 의 EmergencyFlow 가 (costmap 상 빈 점, 좌표에서 approach_dist)
+        return None
+
     def _cmd_simulate_mmwave(self, resp):
-        """경로 A (데모 버튼): 순찰 중단 → emergency_started(source=simulation) → 좌표 접근점으로 출발."""
+        """경로 A (데모 버튼): 서버 → heartbeat 응답 → emergency_started(source=simulation)."""
         prm = resp.get('parameters') or {}
         try:
             tx, ty = float(prm['x']), float(prm['y'])
         except (KeyError, TypeError, ValueError):
             return FAILED, 'invalid_parameters'
-        if self.rooms.room_of(tx, ty) is None:
-            return FAILED, 'target_out_of_map'
-        if not self.nav._client.server_is_ready():
-            return FAILED, 'nav2_unavailable'
-        self.nav.cancel()
-        self._start_emergency(source='simulation', severity='suspected', target=(tx, ty), evidence=None,
-                              why=f'명령 {resp.get("command_id")}')
-        # 접근점 고르기·이동은 다음 tick 의 EmergencyFlow 가 (costmap 상 빈 점, 좌표에서 approach_dist)
-        return COMPLETED, None
+        err = self._start_path_a(tx, ty, 'simulation', f'명령 {resp.get("command_id")}')
+        return (FAILED, err) if err else (COMPLETED, None)
+
+    def _mmwave_fall(self, msg):
+        """경로 A (mmWave 센서 TCP 소켓): 서버를 거치지 않고 바로 emergency_started(source=mmwave).
+        반환 (status, error, event_id) → 소켓 ack 로 센서에 돌려준다."""
+        blocked = self._command_guard('simulate_mmwave')
+        if blocked:
+            self.get_logger().info(f'[mmWave 소켓] {msg["msg_id"]} 거절: {blocked} (진행 중 {self.event_id})')
+            return 'rejected', blocked, None
+        err = self._start_path_a(msg['x'], msg['y'], 'mmwave',
+                                 f'mmWave 소켓 {msg.get("sensor_id")} {msg["msg_id"]}')
+        if err:
+            self.get_logger().info(f'[mmWave 소켓] {msg["msg_id"]} 거절: {err}')
+            return 'rejected', err, None
+        return 'accepted', None, self.event_id
 
     def _cmd_check_resident(self, resp):
         """활동 미감지 출동 (interface G절): 순찰 중단 → emergency_started(source=activity_alarm, unresponsive,
@@ -2130,6 +2166,8 @@ class RobotNode(Node):
 
     def destroy_node(self):
         self._set_dock_camera(False)
+        if self.mmwave is not None:
+            self.mmwave.close()
         self.streamer.stop()
         self.uploader.close()
         self.sender.close()
