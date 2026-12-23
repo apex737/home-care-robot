@@ -1,0 +1,46 @@
+home:
+  shoulder_pan: -14.15
+  shoulder_lift: -104.26
+  elbow_flex: 97.32
+  wrist_flex: 73.41
+  wrist_roll: 5.58
+slots:
+  A1:
+    above:
+      shoulder_pan: -13.89
+      shoulder_lift: -13.89
+      elbow_flex: 36.48
+      wrist_flex: 73.41
+      wrist_roll: 5.49
+    grasp:
+      shoulder_pan: -9.49
+      shoulder_lift: -12.04
+      elbow_flex: 54.51
+      wrist_flex: 60.4
+      wrist_roll: 5.76
+  A2:
+    grasp:
+      shoulder_pan: -9.14
+      shoulder_lift: -14.15
+      elbow_flex: 54.95
+      wrist_flex: 60.57
+      wrist_roll: 5.85
+    above:
+      shoulder_pan: -9.14
+      shoulder_lift: -15.21
+      elbow_flex: 33.85
+      wrist_flex: 76.66
+      wrist_roll: 5.58
+conveyor_drop:
+  above:
+    shoulder_pan: 18.2
+    shoulder_lift: 12.92
+    elbow_flex: -0.44
+    wrist_flex: 59.52
+    wrist_roll: 5.58
+  release:
+    shoulder_pan: 18.02
+    shoulder_lift: 14.77
+    elbow_flex: -0.62
+    wrist_flex: 66.55
+    wrist_roll: 5.85

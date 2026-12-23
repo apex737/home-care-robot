@@ -1,0 +1,37 @@
+spring:
+  application:
+    name: homecare
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:homecare}?serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true&characterEncoding=UTF-8
+    username: ${DB_USERNAME:homecare}
+    password: ${DB_PASSWORD:homecare}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate.jdbc.time_zone: UTC
+  jackson:
+    # 로봇·약품 API 필드가 snake_case(robot_id, boot_id ...)이므로 전역 적용
+    property-naming-strategy: SNAKE_CASE
+    time-zone: UTC
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
+
+server:
+  port: 8080
+
+logging:
+  pattern:
+    # JVM 은 UTC 로 돌지만 콘솔 로그 시각은 한국 시간으로 보이게 한다
+    dateformat: "yyyy-MM-dd'T'HH:mm:ss.SSSXXX, Asia/Seoul"
+
+homecare:
+  storage:
+    capture-dir: ./data/captures
+  # 로봇 노트북의 MediaMTX WebRTC 주소. 관제 화면이 <base-url>/<stream_id> 를 iframe 으로 연다
+  # 예: STREAM_BASE_URL=http://192.168.0.30:8889
+  stream:
+    base-url: ${STREAM_BASE_URL:}

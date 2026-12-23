@@ -1,0 +1,9 @@
+{
+  "job_id": "local-job-001",
+  "command": "prepare_medication",
+  "scheduled_at": "2026-12-21T18:00:00+09:00",
+  "items": [
+    {"medication_id": "MED_A", "quantity": 1, "storage_slot": "A1"}
+  ],
+  "destination": "robot_basket"
+}
